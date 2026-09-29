@@ -1,0 +1,154 @@
+TRẠM THỜI TIẾT KHÔN
+Tổng hợp điều kiện dự báo và thuật toán
+Nguồn: mã đang chạy trong thư mục lib, ngày 29/09/2026
+
+Dữ liệu cảm biến đọc từ Firebase Realtime Database, nút /current_weather:
+- temperature: nhiệt độ, °C
+- humidity: độ ẩm, %
+- light: độ tối của cảm biến. 0 là sáng nhất, 100 là tối đặc.
+  Màn hình hiện "Chỉ số ánh sáng" = 100 - light, nên số càng cao trời càng sáng.
+  Mọi thuật toán bên dưới vẫn dùng light theo nghĩa độ tối, không đảo chiều.
+- water: lượng mưa, mm
+
+Hai lớp tách nhau. Cảm biến quyết định trạng thái tại trạm và thông báo.
+Open-Meteo chỉ vẽ dự báo 24 giờ cho Hà Nội để so sánh, không đọc số đo trạm.
+
+
+1. CÂY LUẬT TRẠNG THÁI HIỆN TẠI
+File: lib/nowcast.dart, hàm evaluateNowcasting
+Luật nặng hơn được xét trước. Nhiệt độ không đổi trạng thái mưa.
+
+Thứ tự | Điều kiện                                      | Trạng thái        | Tiêu đề
+1      | Nước >= 25 mm                                  | Ngập lụt          | CẢNH BÁO NGẬP LỤT!
+2      | 1 mm < nước < 25 mm                            | Đang mưa          | TRỜI ĐANG CÓ MƯA
+3      | Nước <= 1, ẩm >= 85%, độ tối >= 75%            | Sắp mưa dông      | CẢNH BÁO SẮP CÓ MƯA DÔNG
+4      | Nước <= 1, độ tối từ 60% đến dưới 75%          | Nhiều mây / âm u  | TRỜI NHIỀU MÂY / ÂM U
+5      | Nước <= 1, độ tối < 60%, ẩm < 80%              | Nắng ráo          | TRỜI NẮNG RÁO
+6      | Các tổ hợp còn lại                             | Đang theo dõi     | ĐANG THEO DÕI THỜI TIẾT
+
+Ghi chú nhiệt, tính thêm nhưng không hiện trên banner:
+- Từ 35°C trở lên: oi bức, hạn chế đứng nắng và uống nước.
+- Từ 18°C trở xuống: hơi lạnh, nên mặc thêm áo.
+
+Hạng cảnh báo dùng cho thông báo:
+- Sắp mưa = 1
+- Đang mưa = 2
+- Ngập = 3
+- Nhiều mây, nắng, theo dõi = 0
+
+
+2. LUẬT MỜ MAMDANI, KHẢ NĂNG MƯA
+File: lib/fuzzy_nowcast.dart, hàm fuzzyRainChance
+Mỗi luật lấy lực kích hoạt bằng min của các điều kiện, rồi lấy trung bình
+có trọng số của các điểm kết luận. Kết quả là số 0-99, không phải xác suất
+đã kiểm chứng. Số này được tính để phục vụ nowcast, không hiện thành thanh
+phần trăm trên màn hình.
+
+Nếu mức ngập có lực >= 0.5 (nước đi từ 20 mm tới 26 mm), trả về 99 ngay.
+
+Luật                         | Khi nào cháy                         | Điểm kết luận
+Ngập chặn sớm                | Nước từ 20 mm tới 26 mm, lực >= 0.5 | 99
+Mưa                          | Nước hình thang 1-4-24-30 mm         | 93
+Sắp dông                     | Ẩm bão hòa và trời tối               | 84
+Ẩm và tối                    | Ẩm cao gặp độ tối cao                | 76
+Ẩm và mây                    | Ẩm cao gặp mây vừa                   | 60
+Chỉ mây                      | Mây vừa, mặt đất khô                 | 44
+Quang và khô                 | Trời quang, ẩm thấp, không nước      | 12
+Dễ chịu                      | Ẩm vừa, trời quang, không nước       | 18
+Không luật nào cháy          |                                      | 20
+
+Hàm estimateRainChance trong lib/outlook.dart nâng sàn cho khớp cây luật:
+- Ngập hoặc nước >= 25 mm: sàn 99
+- Đang mưa hoặc nước > 1 mm: sàn 88
+- Các trạng thái khác: giữ điểm luật mờ
+
+
+3. ĐIỂM SƯƠNG MAGNUS
+File: lib/indices.dart, hàm dewPointCelsius
+Hệ số a = 17.625, b = 243.04°C.
+gamma = ln(RH) + aT / (b + T)
+Điểm sương = b * gamma / (a - gamma)
+RH được kẹp 1-100% để log không vỡ.
+Kết quả tính ẩn, không hiện trên màn hình.
+
+
+4. CHỈ SỐ NÓNG ROTHFUSZ
+File: lib/indices.dart, hàm heatIndexCelsius
+Dưới 27°C trả lại nhiệt độ không khí vì công thức nằm ngoài miền NOAA.
+Từ 27°C đổi sang °F, tính đa thức bậc hai theo nhiệt và ẩm, rồi áp hai
+hiệu chỉnh: ẩm dưới 13% và ẩm trên 85% trong dải nhiệt hẹp. Kết quả đổi
+lại °C. Tính ẩn, không hiện ô cảm giác.
+
+
+5. XU HƯỚNG: HOLT HOẶC HAI ĐIỂM
+File: lib/smoothing.dart và lib/outlook.dart
+Cần ít nhất hai mẫu cách nhau từ 20 giây. Chuỗi lưu tối đa 48 mẫu hoặc
+6 giờ.
+
+- Đủ 3 mẫu trở lên: Holt tuyến tính, alpha = 0.45, beta = 0.25.
+  Độ dốc mỗi bước được đổi ra mỗi phút.
+- Đúng 2 mẫu: độ dốc đầu trừ cuối, chia cho số phút.
+- Chưa đủ: không ngoại suy. Tên nội bộ là "Giữ nguyên".
+
+Độ dốc bị kẹp mỗi phút: ẩm ±2, độ tối ±3, nước ±1.
+
+
+6. DỰ BÁO 0, 15, 30, 60 PHÚT
+File: lib/outlook.dart
+Mốc 0 phút luôn là số đo hiện tại.
+
+Nếu chuỗi ngắn hơn 10 phút, các mốc sau giữ đúng số đo hiện tại.
+Không tự đặt nước tối thiểu và không nâng khả năng mưa.
+
+Nếu chuỗi dài ít nhất 10 phút, app kéo ẩm, độ tối và nước theo độ dốc
+đã đo. Trạng thái chỉ được nặng hơn hiện tại khi một trong hai cửa mở:
+- Ẩm và độ tối cùng tăng, hoặc
+- Nước tăng ít nhất 1 mm trong cửa sổ vừa đo (tính trên tối đa 15 phút).
+
+Nếu xu hướng không mở cửa đó, trạng thái tương lai không được xấu hơn
+trạng thái hiện tại, và khả năng mưa không được cao hơn lúc này.
+Trời đang quang dần thì mốc tương lai vẫn được nhẹ hơn.
+
+
+7. THÔNG BÁO MƯA
+File: lib/outlook.dart, hàm planRainAlert, và lib/rain_alerts.dart
+Chỉ xét các mốc từ bây giờ đến 30 phút.
+Chỉ gửi khi hạng nguy cơ cao hơn lần đã báo.
+Tắt công tắc thì không gửi và giữ hạng cũ. Bật lại sẽ xét từ đầu.
+Thông báo là thông báo cục bộ khi app còn chạy, không phải đẩy từ máy
+chủ khi app đã bị tắt.
+
+
+8. ĐỐI CHIẾU 15 PHÚT
+File: lib/forecast_ledger.dart
+Mỗi dự báo được giữ 15 phút rồi so với lượng mưa đo sau đó.
+Coi là có mưa thật nếu nước tăng so với lúc phát dự báo, hoặc nước > 1 mm.
+Khớp khi dự báo có mưa và thực tế có mưa, hoặc cả hai đều không mưa.
+Giữ tối đa 20 lần. Khi có kết quả, một dòng hiện dưới dải dự báo.
+
+
+9. DỰ BÁO VÙNG HÀ NỘI
+File: lib/region_forecast.dart
+Nguồn: api.open-meteo.com
+Điểm: 21.0278°B, 105.8342°Đ
+Khung: 24 giờ, lấy mỗi giờ thứ 3, múi giờ Asia/Bangkok
+Cột: nhiệt độ 2 m, xác suất mưa, mã thời tiết WMO
+Không đưa nhiệt độ, độ ẩm, ánh sáng hay nước của trạm vào mô hình.
+
+Mã WMO rút gọn theo thứ tự xét:
+- 0: Quang
+- 1 đến 3: Mây
+- 45 hoặc 48: Sương
+- 51 đến 67: Mưa phùn
+- 71 đến 77: Mưa lạnh
+- 80 đến 82: Mưa rào
+- Từ 95: Dông
+- Từ 61 mà chưa rơi vào các nhóm trên: Mưa
+- Còn lại: Theo dõi
+
+
+10. NHỮNG GÌ HIỆN TRÊN MÀN HÌNH
+Hiện: nhiệt độ, độ ẩm, lượng mưa, chỉ số ánh sáng, banner nowcast,
+đồng hồ, các thẻ 15-60 phút, công tắc thông báo, dự báo Hà Nội.
+Ẩn dù vẫn tính: điểm sương, chỉ số nóng, điểm luật mờ, tên máy dự báo,
+ghi chú oi bức hoặc se lạnh.

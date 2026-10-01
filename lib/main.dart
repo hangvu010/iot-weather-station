@@ -12,8 +12,8 @@ import 'package:weather_nowcasting/forecast_ledger.dart';
 import 'package:weather_nowcasting/nowcast.dart';
 import 'package:weather_nowcasting/outlook.dart';
 import 'package:weather_nowcasting/rain_alerts.dart';
-import 'package:weather_nowcasting/region_forecast.dart';
 import 'package:weather_nowcasting/station_history.dart';
+import 'package:weather_nowcasting/station_notices.dart';
 
 export 'package:weather_nowcasting/nowcast.dart';
 
@@ -225,9 +225,10 @@ class _StationDashboardState extends State<StationDashboard> {
   ForecastLedger _ledger = ForecastLedger.empty;
   WeatherReading? _latest;
   WeatherReading? _pendingReading;
-  AlertPlan? _toast;
+  StationNotice? _toast;
   int _alertRank = 0;
   bool _alertsEnabled = false;
+  bool _sunLatched = false;
   bool _ingestQueued = false;
 
   @override
@@ -258,6 +259,7 @@ class _StationDashboardState extends State<StationDashboard> {
 
   Future<void> _bootAlerts() async {
     final saved = await _alerts.loadEnabled();
+    final sunLatched = await _alerts.loadSunLatched();
     await _alerts.init();
     var granted = false;
     if (saved && !kIsWeb) {
@@ -268,7 +270,10 @@ class _StationDashboardState extends State<StationDashboard> {
     if (!mounted) {
       return;
     }
-    setState(() => _alertsEnabled = saved && granted);
+    setState(() {
+      _alertsEnabled = saved && granted;
+      _sunLatched = sunLatched;
+    });
     final reading = _latest;
     if (_alertsEnabled && reading != null) {
       _alertRank = 0;
@@ -283,6 +288,7 @@ class _StationDashboardState extends State<StationDashboard> {
         return;
       }
       setState(() => _alertsEnabled = false);
+      _alerts.cancelMorningBrief();
       return;
     }
     final granted = await _alerts.ensurePermission();
@@ -399,14 +405,56 @@ class _StationDashboardState extends State<StationDashboard> {
       enabled: _alertsEnabled,
     );
     _alertRank = plan.nextRank;
-    if (!plan.shouldNotify) {
+    final sun = harshSunNotice(
+      temperature: reading.temperature,
+      light: reading.light,
+      water: reading.water,
+    );
+    if (_alertsEnabled) {
+      final brief = morningBrief(
+        temperature: reading.temperature,
+        humidity: reading.humidity,
+        light: reading.light,
+        water: reading.water,
+        nowcastTitle: outlook.now.nowcast.title,
+      );
+      _alerts.scheduleMorningBrief(title: brief.title, body: brief.body);
+    } else {
+      _alerts.cancelMorningBrief();
+    }
+    final sunNotice = _takeSunNotice(sun);
+    if (plan.shouldNotify) {
+      _alerts.show(title: plan.title, body: plan.body);
+    }
+    if (sunNotice != null) {
+      _alerts.showSun(title: sunNotice.title, body: sunNotice.body);
+    }
+    final toast = plan.shouldNotify
+        ? StationNotice(title: plan.title, body: plan.body)
+        : sunNotice;
+    if (toast == null || !mounted) {
       return;
     }
-    _alerts.show(title: plan.title, body: plan.body);
-    if (!mounted) {
-      return;
+    setState(() => _toast = toast);
+  }
+
+  StationNotice? _takeSunNotice(StationNotice? sun) {
+    if (!_alertsEnabled) {
+      return null;
     }
-    setState(() => _toast = plan);
+    if (sun == null) {
+      if (_sunLatched) {
+        _sunLatched = false;
+        _alerts.saveSunLatched(false);
+      }
+      return null;
+    }
+    if (_sunLatched) {
+      return null;
+    }
+    _sunLatched = true;
+    _alerts.saveSunLatched(true);
+    return sun;
   }
 
   LinkStatus _linkStatus(AsyncSnapshot<DatabaseEvent> snapshot) {
@@ -761,7 +809,7 @@ class _BoardBody extends StatelessWidget {
   final List<TrendSample> samples;
   final String? scoreLine;
   final bool alertsEnabled;
-  final AlertPlan? toast;
+  final StationNotice? toast;
   final ValueChanged<bool> onAlertsChanged;
   final VoidCallback onDismissToast;
 
@@ -797,7 +845,7 @@ class _BoardBody extends StatelessWidget {
               const SizedBox(height: 12),
             ],
             if (toast != null) ...[
-              _AlertToast(plan: toast!, onDismiss: onDismissToast),
+              _AlertToast(notice: toast!, onDismiss: onDismissToast),
               const SizedBox(height: 12),
             ],
             Text(
@@ -827,8 +875,6 @@ class _BoardBody extends StatelessWidget {
             _ForecastDeck(outlook: outlook, scoreLine: scoreLine),
             const SizedBox(height: 14),
             _AlertSwitch(enabled: alertsEnabled, onChanged: onAlertsChanged),
-            const SizedBox(height: 22),
-            const _RegionSection(),
           ],
         );
       },
@@ -872,162 +918,6 @@ class _ForecastDeck extends StatelessWidget {
             ),
           ),
         ],
-      ],
-    );
-  }
-}
-
-class _RegionSection extends StatefulWidget {
-  const _RegionSection();
-
-  @override
-  State<_RegionSection> createState() => _RegionSectionState();
-}
-
-class _RegionSectionState extends State<_RegionSection> {
-  late final Future<RegionForecast> _future = fetchRegionForecast();
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'DỰ BÁO VÙNG · HÀ NỘI',
-          style: GoogleFonts.beVietnamPro(
-            color: AppColors.muted,
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 1.3,
-          ),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          'TP. Hà Nội, 24 giờ tới. Chỉ để so sánh với nowcast tại cảm biến.',
-          style: GoogleFonts.beVietnamPro(
-            color: AppColors.muted,
-            fontSize: 12,
-            height: 1.4,
-          ),
-        ),
-        const SizedBox(height: 12),
-        FutureBuilder<RegionForecast>(
-          future: _future,
-          builder: (context, snapshot) {
-            if (snapshot.connectionState != ConnectionState.done) {
-              return const GlassPanel(
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                    SizedBox(width: 12),
-                    Expanded(child: Text('Đang lấy dự báo vùng...')),
-                  ],
-                ),
-              );
-            }
-            if (snapshot.hasError || snapshot.data == null) {
-              return GlassPanel(
-                child: Text(
-                  'Chưa lấy được dự báo vùng. Nowcast tại cảm biến vẫn chạy độc lập.',
-                  style: GoogleFonts.beVietnamPro(
-                    color: AppColors.faint,
-                    height: 1.4,
-                  ),
-                ),
-              );
-            }
-            final forecast = snapshot.data!;
-            return GlassPanel(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '${forecast.placeName} · ${forecast.source}',
-                    style: GoogleFonts.beVietnamPro(
-                      color: AppColors.ink,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Mô hình khu vực, không đọc cảm biến của trạm.',
-                    style: GoogleFonts.beVietnamPro(
-                      color: AppColors.muted,
-                      fontSize: 12,
-                      height: 1.35,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    height: 118,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: forecast.hours.length,
-                      separatorBuilder: (context, index) =>
-                          const SizedBox(width: 8),
-                      itemBuilder: (context, index) {
-                        final hour = forecast.hours[index];
-                        final clock =
-                            '${hour.time.hour.toString().padLeft(2, '0')}:${hour.time.minute.toString().padLeft(2, '0')}';
-                        return Container(
-                          width: 96,
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF1E293B),
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.08),
-                            ),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                clock,
-                                style: GoogleFonts.beVietnamPro(
-                                  color: AppColors.muted,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                              const Spacer(),
-                              Text(
-                                hour.summary,
-                                style: GoogleFonts.beVietnamPro(
-                                  color: AppColors.ink,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                              Text(
-                                '${hour.temperatureC.toStringAsFixed(0)}°C',
-                                style: GoogleFonts.beVietnamPro(
-                                  color: AppColors.faint,
-                                  fontSize: 12,
-                                ),
-                              ),
-                              Text(
-                                '${hour.precipChance}% mưa',
-                                style: GoogleFonts.beVietnamPro(
-                                  color: const Color(0xFF93C5FD),
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
-        ),
       ],
     );
   }
@@ -1098,8 +988,8 @@ class _AlertSwitch extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final hint = kIsWeb
-        ? 'Bật công tắc để trình duyệt hỏi quyền, rồi gửi thông báo ngay khi dự báo sắp mưa.'
-        : 'Gửi thông báo về máy ngay khi nowcast thấy sắp mưa, đang mưa hoặc ngập.';
+        ? 'Bật công tắc để trình duyệt hỏi quyền. App báo khi sắp mưa hoặc trời quá nắng, và gửi bản tin trạm lúc 7 giờ sáng.'
+        : 'Báo khi sắp mưa, đang mưa, ngập hoặc trời quá nắng. Mỗi ngày lúc 7 giờ gửi bản tin tại trạm.';
     return GlassPanel(
       padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
       radius: 20,
@@ -1126,7 +1016,7 @@ class _AlertSwitch extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Báo mưa trên máy',
+                  'Thông báo trên máy',
                   style: GoogleFonts.beVietnamPro(
                     color: AppColors.ink,
                     fontSize: 14,
@@ -1153,9 +1043,9 @@ class _AlertSwitch extends StatelessWidget {
 }
 
 class _AlertToast extends StatelessWidget {
-  const _AlertToast({required this.plan, required this.onDismiss});
+  const _AlertToast({required this.notice, required this.onDismiss});
 
-  final AlertPlan plan;
+  final StationNotice notice;
   final VoidCallback onDismiss;
 
   @override
@@ -1178,7 +1068,7 @@ class _AlertToast extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    plan.title,
+                    notice.title,
                     style: GoogleFonts.beVietnamPro(
                       color: Colors.white,
                       fontWeight: FontWeight.w800,
@@ -1187,7 +1077,7 @@ class _AlertToast extends StatelessWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    plan.body,
+                    notice.body,
                     maxLines: 3,
                     overflow: TextOverflow.ellipsis,
                     style: GoogleFonts.beVietnamPro(

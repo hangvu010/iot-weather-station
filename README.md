@@ -1,17 +1,21 @@
-# weather_nowcasting
+# Trạm thời tiết khôn
 
-A new Flutter project.
+App đọc số đo trạm trên Firebase, nút `/current_weather`, rồi dự báo ngay tại cảm biến.
 
-## Getting Started
+Bốn số đo:
 
-This project is a starting point for a Flutter application.
+- `temperature`: nhiệt độ, °C
+- `humidity`: độ ẩm, %
+- `light`: độ tối. 0 là sáng nhất, 100 là tối đặc. Màn hình hiện chỉ số ánh sáng = 100 trừ giá trị này
+- `water`: lượng mưa, mm
 
-A few resources to get you started if this is your first Flutter project:
+Chạy trên máy:
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+```
+flutter pub get
+flutter run
+```
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+Cài điện thoại bằng file `build/app/outputs/flutter-apk/app-release.apk`.
+
+Điều kiện mưa, nắng và các công thức ghi trong `thuat-toan-du-bao.txt`. Code nằm trong `lib/`.

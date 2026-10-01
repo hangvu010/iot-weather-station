@@ -1,8 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:weather_nowcasting/fuzzy_nowcast.dart';
 import 'package:weather_nowcasting/indices.dart';
-import 'package:weather_nowcasting/region_forecast.dart';
 import 'package:weather_nowcasting/smoothing.dart';
+import 'package:weather_nowcasting/station_notices.dart';
 
 void main() {
   test('dew point sits below a warm humid reading', () {
@@ -38,27 +38,39 @@ void main() {
     expect(perMinute, greaterThan(0));
   });
 
-  test('Open-Meteo hours are sampled every three hours', () {
-    final forecast = parseOpenMeteo({
-      'hourly': {
-        'time': [
-          '2026-09-28T18:00',
-          '2026-09-28T19:00',
-          '2026-09-28T20:00',
-          '2026-09-28T21:00',
-        ],
-        'temperature_2m': [31.2, 30.4, 29.0, 28.5],
-        'precipitation_probability': [10, 20, 55, 80],
-        'weather_code': [1, 2, 61, 95],
-      },
-    }, placeName: 'TP. Hồ Chí Minh');
-
-    expect(forecast.placeName, 'TP. Hồ Chí Minh');
-    expect(forecast.source, 'Open-Meteo');
-    expect(forecast.hours, hasLength(2));
-    expect(forecast.hours.first.summary, 'Mây');
-    expect(forecast.hours.first.precipChance, 10);
-    expect(forecast.hours.last.summary, 'Dông');
-    expect(forecast.hours.last.time.hour, 21);
+  test('harsh sun needs heat, a bright sky, and almost no water', () {
+    final notice = harshSunNotice(temperature: 36, light: 20, water: 0);
+    expect(notice, isNotNull);
+    expect(notice!.title, 'TRỜI QUÁ NẮNG');
+    expect(notice.body, contains('uống nhiều nước'));
+    expect(notice.body, contains('Mặc áo'));
+    expect(harshSunNotice(temperature: 36, light: 70, water: 0), isNull);
+    expect(harshSunNotice(temperature: 30, light: 20, water: 0), isNull);
+    expect(harshSunNotice(temperature: 36, light: 20, water: 5), isNull);
   });
+
+  test(
+    'the morning brief is the next 7:00 and includes the station reading',
+    () {
+      expect(
+        nextMorningAtSeven(DateTime(2026, 10, 1, 6, 30)),
+        DateTime(2026, 10, 1, 7),
+      );
+      expect(
+        nextMorningAtSeven(DateTime(2026, 10, 1, 7)),
+        DateTime(2026, 10, 2, 7),
+      );
+      final brief = morningBrief(
+        temperature: 36,
+        humidity: 50,
+        light: 20,
+        water: 0,
+        nowcastTitle: 'TRỜI NẮNG RÁO',
+      );
+      expect(brief.title, 'Bản tin 7 giờ tại trạm');
+      expect(brief.body, contains('36.0°C'));
+      expect(brief.body, contains('ánh sáng 80%'));
+      expect(brief.body, contains('uống nhiều nước'));
+    },
+  );
 }

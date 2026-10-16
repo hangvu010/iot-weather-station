@@ -2,11 +2,13 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:weather_nowcasting/reading.dart';
+import 'package:weather_nowcasting/station_log.dart';
 
 class StationAlerts {
-  StationAlerts();
+  StationAlerts({StationLog? log}) : log = log ?? StationLog();
 
   static const _prefKey = 'alerts_enabled';
+  final StationLog log;
   final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
 
@@ -73,6 +75,7 @@ class StationAlerts {
               title: 'CẢNH BÁO NGẬP LỤT!',
               body: 'Mực nước đo được đạt mức nguy hiểm.',
             );
+      await log.addAlert(kind: 'flood', label: 'Ngập');
     } else if (enabled && wet && _wasDry) {
       popup = reading.status == StationStatus.raining
           ? (title: reading.title, body: reading.message)
@@ -80,11 +83,14 @@ class StationAlerts {
               title: 'TRỜI ĐANG CÓ MƯA',
               body: 'Que đo đã chạm nước. Hãy mang theo áo mưa khi ra ngoài.',
             );
+      await log.addAlert(kind: 'raining', label: 'Có mưa');
+      await log.markRainVerified();
     } else if (enabled &&
         !wet &&
         reading.status == StationStatus.preRain &&
         _lastStatus != StationStatus.preRain) {
       popup = (title: reading.title, body: reading.message);
+      await log.addAlert(kind: 'pre_rain', label: 'Sắp mưa');
     }
 
     if (popup != null) {
@@ -101,7 +107,10 @@ class StationAlerts {
       final sunTitle = reading.sunTitle ?? 'TRỜI QUÁ NẮNG';
       final sunBody = reading.sunMessage ?? 'Hạn chế ra nắng gắt.';
       popup ??= (title: sunTitle, body: sunBody);
-      if (enabled) await _show(7403, sunTitle, sunBody);
+      if (enabled) {
+        await _show(7403, sunTitle, sunBody);
+        await log.addAlert(kind: 'sun', label: 'Nắng gắt');
+      }
       _sunLatched = true;
     } else if (!reading.sunAlert) {
       _sunLatched = false;
@@ -114,15 +123,19 @@ class StationAlerts {
         reading.status != StationStatus.flood) {
       const pressureTitle = 'ÁP SUẤT ĐANG GIẢM';
       final pressureBody =
-          'Áp suất ${reading.pressure.toStringAsFixed(1)} hPa, '
-          'giảm ${reading.pressureDelta.abs().toStringAsFixed(1)} hPa. '
-          'Có thể sắp mưa — mang theo áo mưa.';
+          'Áp suất giảm — trời có thể sắp mưa. Nên mang theo áo mưa.';
       popup ??= (title: pressureTitle, body: pressureBody);
       await _show(7404, pressureTitle, pressureBody);
+      await log.addAlert(kind: 'pressure', label: 'Áp suất giảm');
       _pressureLatched = true;
     } else if (!reading.pressureFalling) {
       _pressureLatched = false;
     }
+
+    await log.notePressure(
+      reading.pressure,
+      ok: !reading.pressureError,
+    );
     return enabled ? popup : null;
   }
 

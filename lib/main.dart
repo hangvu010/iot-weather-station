@@ -1,921 +1,383 @@
 import 'dart:async';
-import 'dart:math' as math;
-import 'dart:ui';
+import 'dart:io' show Platform;
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:google_fonts/google_fonts.dart';
-import 'package:weather_nowcasting/forecast_ledger.dart';
-import 'package:weather_nowcasting/nowcast.dart';
-import 'package:weather_nowcasting/outlook.dart';
-import 'package:weather_nowcasting/rain_alerts.dart';
-import 'package:weather_nowcasting/station_history.dart';
-import 'package:weather_nowcasting/station_notices.dart';
+import 'package:weather_nowcasting/alerts.dart';
+import 'package:weather_nowcasting/reading.dart';
 
-export 'package:weather_nowcasting/nowcast.dart';
+const _watchChannel = MethodChannel('station_watch');
 
-const String kDatabaseUrl =
+Future<void> _syncWatch(bool enabled) async {
+  if (kIsWeb || !Platform.isAndroid) return;
+  try {
+    await _watchChannel.invokeMethod<void>(enabled ? 'start' : 'stop');
+  } catch (_) {}
+}
+
+const databaseUrl =
     'https://arduino-weather-station-2173f-default-rtdb.asia-southeast1.firebasedatabase.app';
 
-const FirebaseOptions kFirebaseOptions = FirebaseOptions(
+const firebaseOptions = FirebaseOptions(
   apiKey: 'public-rtdb-client',
   appId: '1:217300000000:android:weather_nowcasting',
   messagingSenderId: '217300000000',
   projectId: 'arduino-weather-station-2173f',
-  databaseURL: kDatabaseUrl,
-  storageBucket: 'arduino-weather-station-2173f.appspot.com',
+  databaseURL: databaseUrl,
 );
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await SystemChrome.setPreferredOrientations(const [
     DeviceOrientation.portraitUp,
-    DeviceOrientation.portraitDown,
   ]);
-  SystemChrome.setSystemUIOverlayStyle(
-    const SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      statusBarIconBrightness: Brightness.light,
-      statusBarBrightness: Brightness.dark,
-      systemNavigationBarColor: AppColors.background,
-      systemNavigationBarIconBrightness: Brightness.light,
-    ),
-  );
-
   try {
     if (Firebase.apps.isEmpty) {
-      await Firebase.initializeApp(options: kFirebaseOptions);
+      await Firebase.initializeApp(options: firebaseOptions);
     }
-    _enableDiskPersistence();
-    runApp(const WeatherNowcastingApp());
+    runApp(const WeatherApp());
   } catch (error) {
-    runApp(BootFailureApp(message: error.toString()));
+    runApp(WeatherApp(bootError: error.toString()));
   }
 }
 
-void _enableDiskPersistence() {
-  try {
-    FirebaseDatabase.instance.setPersistenceEnabled(true);
-  } on UnsupportedError {
-    // Desktop and web keep the live socket without a disk cache.
-  } on FirebaseException {
-    // Persistence was already enabled for this process.
-  }
-}
+class WeatherApp extends StatelessWidget {
+  const WeatherApp({super.key, this.bootError});
 
-abstract final class AppColors {
-  static const Color background = Color(0xFF0F172A);
-  static const Color ink = Color(0xFFF8FAFC);
-  static const Color muted = Color(0xFF94A3B8);
-  static const Color faint = Color(0xFFCBD5E1);
-  static const Color online = Color(0xFF34D399);
-  static const Color offline = Color(0xFFF87171);
-  static const Color pending = Color(0xFFFBBF24);
-  static const Color temperature = Color(0xFFFB923C);
-  static const Color humidity = Color(0xFF22D3EE);
-  static const Color darkness = Color(0xFFC084FC);
-  static const Color water = Color(0xFF60A5FA);
-}
-
-class SeverityPalette {
-  const SeverityPalette({
-    required this.gradient,
-    required this.accent,
-    required this.badge,
-  });
-
-  final List<Color> gradient;
-  final Color accent;
-  final String badge;
-
-  static SeverityPalette of(AlertSeverity severity) {
-    return switch (severity) {
-      AlertSeverity.danger => const SeverityPalette(
-        gradient: [Color(0xFF7F1D1D), Color(0xFFEF4444)],
-        accent: Color(0xFFFECACA),
-        badge: 'Nguy hiểm',
-      ),
-      AlertSeverity.warning => const SeverityPalette(
-        gradient: [Color(0xFF0E7490), Color(0xFF22D3EE)],
-        accent: Color(0xFFCFFAFE),
-        badge: 'Có mưa',
-      ),
-      AlertSeverity.alert => const SeverityPalette(
-        gradient: [Color(0xFF9A3412), Color(0xFFF59E0B)],
-        accent: Color(0xFFFEF3C7),
-        badge: 'Nguy cơ dông',
-      ),
-      AlertSeverity.info => const SeverityPalette(
-        gradient: [Color(0xFF1E293B), Color(0xFF64748B)],
-        accent: Color(0xFFE2E8F0),
-        badge: 'Nhiều mây',
-      ),
-      AlertSeverity.success => const SeverityPalette(
-        gradient: [Color(0xFF065F46), Color(0xFFF59E0B)],
-        accent: Color(0xFFD1FAE5),
-        badge: 'Nắng ráo',
-      ),
-      AlertSeverity.neutral => const SeverityPalette(
-        gradient: [Color(0xFF1E293B), Color(0xFF475569)],
-        accent: Color(0xFFE2E8F0),
-        badge: 'Theo dõi',
-      ),
-    };
-  }
-}
-
-class WeatherNowcastingApp extends StatelessWidget {
-  const WeatherNowcastingApp({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    final base = ThemeData(
-      useMaterial3: true,
-      brightness: Brightness.dark,
-      scaffoldBackgroundColor: AppColors.background,
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: const Color(0xFF38BDF8),
-        brightness: Brightness.dark,
-        surface: AppColors.background,
-      ),
-    );
-
-    return MaterialApp(
-      title: 'Trạm thời tiết khôn',
-      debugShowCheckedModeBanner: false,
-      theme: base.copyWith(
-        textTheme: GoogleFonts.beVietnamProTextTheme(base.textTheme),
-        splashFactory: InkSparkle.splashFactory,
-        snackBarTheme: SnackBarThemeData(
-          behavior: SnackBarBehavior.floating,
-          backgroundColor: const Color(0xFF1E293B),
-          contentTextStyle: GoogleFonts.beVietnamPro(color: AppColors.ink),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-          ),
-        ),
-      ),
-      home: const StationDashboard(),
-    );
-  }
-}
-
-class BootFailureApp extends StatelessWidget {
-  const BootFailureApp({super.key, required this.message});
-
-  final String message;
+  final String? bootError;
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      title: 'Trạm thời tiết',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        brightness: Brightness.dark,
-        scaffoldBackgroundColor: AppColors.background,
-      ),
-      home: Scaffold(
-        body: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Không khởi tạo được Firebase',
-                  style: GoogleFonts.beVietnamPro(
-                    color: AppColors.ink,
-                    fontSize: 28,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  message,
-                  style: GoogleFonts.beVietnamPro(
-                    color: AppColors.muted,
-                    height: 1.45,
-                  ),
-                ),
-              ],
-            ),
-          ),
+        useMaterial3: true,
+        brightness: Brightness.light,
+        scaffoldBackgroundColor: const Color(0xFFF4F7FB),
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xFF3B82F6),
+          brightness: Brightness.light,
         ),
+        fontFamily: 'Segoe UI',
       ),
+      home: bootError == null
+          ? const StationScreen()
+          : _BootError(message: bootError!),
     );
   }
 }
 
-enum LinkStatus { connecting, online, offline }
-
-class StationDashboard extends StatefulWidget {
-  const StationDashboard({super.key});
+class StationScreen extends StatefulWidget {
+  const StationScreen({super.key});
 
   @override
-  State<StationDashboard> createState() => _StationDashboardState();
+  State<StationScreen> createState() => _StationScreenState();
 }
 
-class _StationDashboardState extends State<StationDashboard> {
-  late Stream<DatabaseEvent> _weatherStream;
-  late final Stream<DatabaseEvent> _linkStream;
-  final RainAlerts _alerts = RainAlerts();
-  final List<TrendSample> _samples = [];
-  ForecastLedger _ledger = ForecastLedger.empty;
-  WeatherReading? _latest;
-  WeatherReading? _pendingReading;
-  StationNotice? _toast;
-  int _alertRank = 0;
-  bool _alertsEnabled = false;
-  bool _sunLatched = false;
-  bool _ingestQueued = false;
+class _StationScreenState extends State<StationScreen> {
+  final _alerts = StationAlerts();
+  StreamSubscription<DatabaseEvent>? _weatherSub;
+  StreamSubscription<DatabaseEvent>? _linkSub;
+  Timer? _clockTimer;
+  Timer? _ageTimer;
+
+  StationReading? _reading;
+  Object? _error;
+  bool _loading = true;
+  bool _online = false;
+  bool _alertsOn = true;
+  bool _alertOpen = false;
+  bool _stationLive = false;
+  int? _seenSeq;
+  DateTime? _seqAt;
+  DateTime? _receivedAt;
 
   @override
   void initState() {
     super.initState();
-    _linkStream = FirebaseDatabase.instance.ref('.info/connected').onValue;
-    _weatherStream = FirebaseDatabase.instance.ref('current_weather').onValue;
-    _bootAlerts();
-    _loadHistory();
+    _start();
   }
 
-  Future<void> _loadHistory() async {
-    final saved = await StationHistory.load();
-    final ledger = await ForecastLedger.load();
-    if (!mounted) {
-      return;
-    }
-    setState(() {
-      _ledger = ledger;
-      if (saved.isEmpty) {
-        return;
-      }
-      _samples
-        ..clear()
-        ..addAll(saved);
-    });
-  }
-
-  Future<void> _bootAlerts() async {
-    final saved = await _alerts.loadEnabled();
-    final sunLatched = await _alerts.loadSunLatched();
+  Future<void> _start() async {
     await _alerts.init();
-    var granted = false;
-    if (saved && !kIsWeb) {
-      granted = await _alerts.ensurePermission();
-    } else if (saved) {
-      granted = await _alerts.hasPermission();
-    }
-    if (!mounted) {
-      return;
-    }
-    setState(() {
-      _alertsEnabled = saved && granted;
-      _sunLatched = sunLatched;
+    final enabled = await _alerts.loadEnabled();
+    if (mounted) setState(() => _alertsOn = enabled);
+    if (enabled) await _syncWatch(true);
+
+    _pushPhoneClock();
+    _clockTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => _pushPhoneClock(),
+    );
+    _ageTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      _refreshLive();
+      setState(() {});
     });
-    final reading = _latest;
-    if (_alertsEnabled && reading != null) {
-      _alertRank = 0;
-      _raiseAlert(reading);
-    }
-  }
 
-  Future<void> _setAlerts(bool enabled) async {
-    if (!enabled) {
-      await _alerts.saveEnabled(false);
-      if (!mounted) {
-        return;
-      }
-      setState(() => _alertsEnabled = false);
-      _alerts.cancelMorningBrief();
-      return;
-    }
-    final granted = await _alerts.ensurePermission();
-    if (!mounted) {
-      return;
-    }
-    if (!granted) {
-      await _alerts.saveEnabled(false);
-      if (!mounted) {
-        return;
-      }
-      setState(() => _alertsEnabled = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Máy đang chặn thông báo. Hãy bật quyền thông báo cho ứng dụng rồi thử lại.',
-          ),
-        ),
-      );
-      return;
-    }
-    await _alerts.saveEnabled(true);
-    if (!mounted) {
-      return;
-    }
-    setState(() => _alertsEnabled = true);
-    final reading = _latest;
-    if (reading != null) {
-      _alertRank = 0;
-      _raiseAlert(reading);
-    }
-  }
-
-  void _ingest(WeatherReading reading) {
-    _pendingReading = reading;
-    if (_ingestQueued) {
-      return;
-    }
-    _ingestQueued = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _ingestQueued = false;
-      final next = _pendingReading;
-      if (!mounted || next == null) {
-        return;
-      }
-      final now = DateTime.now();
-      final last = _samples.isEmpty ? null : _samples.last;
-      final store =
-          last == null ||
-          last.humidity != next.humidity ||
-          last.light != next.light ||
-          last.water != next.water ||
-          now.difference(last.at) >= const Duration(seconds: 20);
-      final samples = List<TrendSample>.of(_samples);
-      if (store) {
-        samples.add(
-          TrendSample(
-            at: now,
-            humidity: next.humidity,
-            light: next.light,
-            water: next.water,
-          ),
-        );
-        if (samples.length > 36) {
-          samples.removeAt(0);
-        }
-      }
-      final outlook = buildOutlook(
-        temperature: next.temperature,
-        humidity: next.humidity,
-        light: next.light,
-        water: next.water,
-        samples: samples,
-        now: now,
-      );
-      final soon = outlook.slots.firstWhere((slot) => slot.minutesAhead == 15);
-      final ledger = _ledger.consider(
-        at: now,
-        water: next.water,
-        expectedRain: rainRank(soon.nowcast.state) > 0,
-      );
-      final ledgerChanged = !identical(ledger, _ledger);
-      if (store || ledgerChanged) {
+    _linkSub = FirebaseDatabase.instance.ref('.info/connected').onValue.listen(
+      (event) {
+        if (!mounted) return;
+        setState(() => _online = event.snapshot.value == true);
+      },
+    );
+    _weatherSub = FirebaseDatabase.instance
+        .ref('current_weather')
+        .onValue
+        .listen((event) async {
+      if (!mounted) return;
+      final value = event.snapshot.value;
+      if (value == null) {
         setState(() {
-          if (store) {
-            _samples
-              ..clear()
-              ..addAll(samples);
-          }
-          _ledger = ledger;
+          _loading = false;
+          _reading = null;
+          _error = null;
+        });
+        return;
+      }
+      try {
+        final reading = StationReading.parse(value);
+        _noteReading(reading);
+        setState(() {
+          _loading = false;
+          _reading = reading;
+          _error = null;
+          _receivedAt = DateTime.now();
+        });
+        try {
+          final popup = await _alerts.onReading(reading, enabled: _alertsOn);
+          if (popup != null && mounted) _popAlert(popup.title, popup.body);
+        } catch (error) {
+          debugPrint('Không hiện được cảnh báo: $error');
+        }
+      } catch (error) {
+        setState(() {
+          _loading = false;
+          _error = error;
         });
       }
-      if (store) {
-        StationHistory.save(List<TrendSample>.of(_samples));
-      }
-      if (ledgerChanged) {
-        ForecastLedger.save(ledger);
-      }
-      _raiseAlert(next);
+    }, onError: (Object error) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = error;
+      });
     });
   }
 
-  void _raiseAlert(WeatherReading reading) {
-    final outlook = buildOutlook(
-      temperature: reading.temperature,
-      humidity: reading.humidity,
-      light: reading.light,
-      water: reading.water,
-      samples: _samples,
-    );
-    final plan = planRainAlert(
-      outlook: outlook,
-      previousRank: _alertRank,
-      enabled: _alertsEnabled,
-    );
-    _alertRank = plan.nextRank;
-    final sun = harshSunNotice(
-      temperature: reading.temperature,
-      light: reading.light,
-      water: reading.water,
-    );
-    if (_alertsEnabled) {
-      final brief = morningBrief(
-        temperature: reading.temperature,
-        humidity: reading.humidity,
-        light: reading.light,
-        water: reading.water,
-        nowcastTitle: outlook.now.nowcast.title,
-      );
-      _alerts.scheduleMorningBrief(title: brief.title, body: brief.body);
-    } else {
-      _alerts.cancelMorningBrief();
-    }
-    final sunNotice = _takeSunNotice(sun);
-    if (plan.shouldNotify) {
-      _alerts.show(title: plan.title, body: plan.body);
-    }
-    if (sunNotice != null) {
-      _alerts.showSun(title: sunNotice.title, body: sunNotice.body);
-    }
-    final toast = plan.shouldNotify
-        ? StationNotice(title: plan.title, body: plan.body)
-        : sunNotice;
-    if (toast == null || !mounted) {
+  void _noteReading(StationReading reading) {
+    final now = DateTime.now();
+    final sampled = reading.sampledAt;
+    if (sampled != null) {
+      final age = now.difference(sampled).inSeconds;
+      _stationLive = age >= -30 && age <= 20;
+      _seenSeq = reading.seq;
+      _seqAt = now;
       return;
     }
-    setState(() => _toast = toast);
+    if (_seenSeq != null &&
+        reading.seq != _seenSeq &&
+        _seqAt != null &&
+        now.difference(_seqAt!).inSeconds <= 20) {
+      _stationLive = true;
+    }
+    if (reading.seq != _seenSeq) {
+      _seenSeq = reading.seq;
+      _seqAt = now;
+    }
   }
 
-  StationNotice? _takeSunNotice(StationNotice? sun) {
-    if (!_alertsEnabled) {
-      return null;
+  void _refreshLive() {
+    final reading = _reading;
+    if (reading == null) return;
+    final sampled = reading.sampledAt;
+    if (sampled != null) {
+      final age = DateTime.now().difference(sampled).inSeconds;
+      _stationLive = age >= -30 && age <= 20;
+      return;
     }
-    if (sun == null) {
-      if (_sunLatched) {
-        _sunLatched = false;
-        _alerts.saveSunLatched(false);
-      }
-      return null;
+    if (_seqAt != null && DateTime.now().difference(_seqAt!).inSeconds > 15) {
+      _stationLive = false;
     }
-    if (_sunLatched) {
-      return null;
-    }
-    _sunLatched = true;
-    _alerts.saveSunLatched(true);
-    return sun;
   }
 
-  LinkStatus _linkStatus(AsyncSnapshot<DatabaseEvent> snapshot) {
-    if (snapshot.hasError) {
-      return LinkStatus.offline;
-    }
-    final value = snapshot.data?.snapshot.value;
-    if (value is bool) {
-      return value ? LinkStatus.online : LinkStatus.offline;
-    }
-    if (snapshot.connectionState == ConnectionState.waiting) {
-      return LinkStatus.connecting;
-    }
-    return LinkStatus.offline;
+  void _pushPhoneClock() {
+    final now = DateTime.now();
+    FirebaseDatabase.instance.ref('phone_clock').set({
+      'h': now.hour,
+      'm': now.minute,
+      's': now.second,
+    });
+  }
+
+  @override
+  void dispose() {
+    _clockTimer?.cancel();
+    _ageTimer?.cancel();
+    _weatherSub?.cancel();
+    _linkSub?.cancel();
+    super.dispose();
+  }
+
+  void _popAlert(String title, String body) {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    if (_alertOpen && navigator.canPop()) navigator.pop();
+    _alertOpen = true;
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: Text(body),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Đã rõ'),
+          ),
+        ],
+      ),
+    ).whenComplete(() => _alertOpen = false);
+  }
+
+  Future<void> _toggleAlerts(bool value) async {
+    setState(() => _alertsOn = value);
+    await _alerts.saveEnabled(value);
+    await _syncWatch(value);
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppColors.background,
-      body: Stack(
-        children: [
-          const _AmbientBackground(),
-          SafeArea(
-            child: StreamBuilder<DatabaseEvent>(
-              stream: _linkStream,
-              builder: (context, linkSnapshot) {
-                final link = _linkStatus(linkSnapshot);
-                return StreamBuilder<DatabaseEvent>(
-                  stream: _weatherStream,
-                  builder: (context, weatherSnapshot) {
-                    final board = _readBoard(weatherSnapshot);
-                    return Column(
-                      children: [
-                        _Header(link: link),
-                        Expanded(
-                          child: _BoardBody(
-                            board: board,
-                            samples: _samples,
-                            scoreLine: _ledger.scoreLine,
-                            alertsEnabled: _alertsEnabled,
-                            toast: _toast,
-                            onAlertsChanged: _setAlerts,
-                            onDismissToast: () => setState(() => _toast = null),
-                          ),
-                        ),
-                      ],
-                    );
-                  },
-                );
-              },
-            ),
-          ),
-        ],
+      body: SafeArea(
+        child: _loading
+            ? const Center(child: CircularProgressIndicator())
+              : StationView(
+                reading: _reading,
+                error: _error?.toString(),
+                online: _online,
+                alertsOn: _alertsOn,
+                onAlerts: _toggleAlerts,
+                receivedAt: _receivedAt,
+                stationLive: _stationLive,
+              ),
       ),
     );
   }
-
-  _Board _readBoard(AsyncSnapshot<DatabaseEvent> snapshot) {
-    if (snapshot.hasData) {
-      final event = snapshot.data!;
-      final raw = event.snapshot.value;
-      if (raw == null) {
-        return _Board(
-          reading: _latest,
-          error: _latest == null
-              ? 'Chưa có dữ liệu tại /current_weather.'
-              : null,
-          loading: false,
-        );
-      }
-      try {
-        final reading = WeatherReading.parse(raw);
-        _latest = reading;
-        _ingest(reading);
-        return _Board(reading: reading, error: null, loading: false);
-      } on FormatException catch (error) {
-        return _Board(reading: _latest, error: error.message, loading: false);
-      }
-    }
-
-    if (snapshot.hasError) {
-      return _Board(
-        reading: _latest,
-        error: 'Mất luồng dữ liệu: ${snapshot.error}',
-        loading: false,
-      );
-    }
-
-    return _Board(reading: _latest, error: null, loading: _latest == null);
-  }
 }
 
-class _Board {
-  const _Board({
+class StationView extends StatelessWidget {
+  const StationView({
+    super.key,
     required this.reading,
     required this.error,
-    required this.loading,
+    required this.online,
+    required this.alertsOn,
+    required this.onAlerts,
+    this.receivedAt,
+    this.stationLive,
   });
 
-  final WeatherReading? reading;
+  final StationReading? reading;
   final String? error;
-  final bool loading;
-}
-
-class _AmbientBackground extends StatelessWidget {
-  const _AmbientBackground();
-
-  @override
-  Widget build(BuildContext context) {
-    return const IgnorePointer(
-      child: DecoratedBox(
-        decoration: BoxDecoration(color: AppColors.background),
-        child: Stack(
-          children: [
-            Positioned(
-              top: -90,
-              right: -50,
-              child: _Glow(color: Color(0xFF1D4ED8), diameter: 280),
-            ),
-            Positioned(
-              top: 220,
-              left: -80,
-              child: _Glow(color: Color(0xFF0F766E), diameter: 240),
-            ),
-            Positioned(
-              bottom: 40,
-              right: -30,
-              child: _Glow(color: Color(0xFF9A3412), diameter: 200),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _Glow extends StatelessWidget {
-  const _Glow({required this.color, required this.diameter});
-
-  final Color color;
-  final double diameter;
+  final bool online;
+  final bool alertsOn;
+  final ValueChanged<bool> onAlerts;
+  final DateTime? receivedAt;
+  final bool? stationLive;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: diameter,
-      height: diameter,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        gradient: RadialGradient(
-          colors: [color.withValues(alpha: 0.42), color.withValues(alpha: 0)],
-        ),
-      ),
-    );
-  }
-}
-
-class _Header extends StatelessWidget {
-  const _Header({required this.link});
-
-  final LinkStatus link;
-
-  @override
-  Widget build(BuildContext context) {
-    final (Color color, String label, bool pulse) = switch (link) {
-      LinkStatus.online => (AppColors.online, 'Trực tuyến', true),
-      LinkStatus.offline => (AppColors.offline, 'Ngoại tuyến', false),
-      LinkStatus.connecting => (AppColors.pending, 'Đang kết nối', true),
-    };
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Container(
-            width: 46,
-            height: 46,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(16),
-              gradient: const LinearGradient(
-                colors: [Color(0xFF38BDF8), Color(0xFF6366F1)],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: const Color(0xFF38BDF8).withValues(alpha: 0.35),
-                  blurRadius: 18,
-                  offset: const Offset(0, 8),
-                ),
-              ],
-            ),
-            child: const Icon(Icons.satellite_alt_rounded, color: Colors.white),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Trạm thời tiết khôn',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.beVietnamPro(
-                    color: AppColors.ink,
-                    fontSize: 16,
-                    height: 1.15,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.2,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  'Nowcast tại cảm biến',
-                  style: GoogleFonts.beVietnamPro(
-                    color: AppColors.muted,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          _StatusPill(color: color, label: label, pulse: pulse),
-        ],
-      ),
-    );
-  }
-}
-
-class _StatusPill extends StatelessWidget {
-  const _StatusPill({
-    required this.color,
-    required this.label,
-    required this.pulse,
-  });
-
-  final Color color;
-  final String label;
-  final bool pulse;
-
-  @override
-  Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: color.withValues(alpha: 0.45)),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _LiveDot(color: color, pulse: pulse),
-            const SizedBox(width: 6),
-            Text(
-              label,
-              style: GoogleFonts.beVietnamPro(
-                color: color,
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _LiveDot extends StatefulWidget {
-  const _LiveDot({required this.color, required this.pulse});
-
-  final Color color;
-  final bool pulse;
-
-  @override
-  State<_LiveDot> createState() => _LiveDotState();
-}
-
-class _LiveDotState extends State<_LiveDot>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1400),
-  )..repeat();
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 12,
-      height: 12,
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (context, child) {
-          final t = widget.pulse ? _controller.value : 0.0;
-          return Stack(
-            alignment: Alignment.center,
-            children: [
-              Container(
-                width: 12,
-                height: 12,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: widget.color.withValues(alpha: (1 - t) * 0.45),
-                ),
-              ),
-              Container(
-                width: 7,
-                height: 7,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: widget.color,
-                  boxShadow: [
-                    BoxShadow(
-                      color: widget.color.withValues(alpha: 0.8),
-                      blurRadius: 6,
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _BoardBody extends StatelessWidget {
-  const _BoardBody({
-    required this.board,
-    required this.samples,
-    required this.scoreLine,
-    required this.alertsEnabled,
-    required this.toast,
-    required this.onAlertsChanged,
-    required this.onDismissToast,
-  });
-
-  final _Board board;
-  final List<TrendSample> samples;
-  final String? scoreLine;
-  final bool alertsEnabled;
-  final StationNotice? toast;
-  final ValueChanged<bool> onAlertsChanged;
-  final VoidCallback onDismissToast;
-
-  @override
-  Widget build(BuildContext context) {
-    final reading = board.reading;
-    if (board.loading || reading == null) {
-      return _LoadingOrError(message: board.error, loading: board.loading);
-    }
-
-    final nowcast = evaluateNowcasting(
-      temperature: reading.temperature,
-      humidity: reading.humidity,
-      light: reading.light,
-      water: reading.water,
-    );
-    final outlook = buildOutlook(
-      temperature: reading.temperature,
-      humidity: reading.humidity,
-      light: reading.light,
-      water: reading.water,
-      samples: samples,
-    );
-
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final wide = constraints.maxWidth >= 720;
-        return ListView(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
-          children: [
-            if (board.error != null) ...[
-              _InlineNotice(message: board.error!),
-              const SizedBox(height: 12),
-            ],
-            if (toast != null) ...[
-              _AlertToast(notice: toast!, onDismiss: onDismissToast),
-              const SizedBox(height: 12),
-            ],
-            Text(
-              'CẢM BIẾN TRỰC TIẾP',
-              style: GoogleFonts.beVietnamPro(
-                color: AppColors.muted,
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 1.3,
-              ),
-            ),
-            const SizedBox(height: 12),
-            _SensorGrid(reading: reading, columns: wide ? 4 : 2),
-            const SizedBox(height: 22),
-            Text(
-              'DỰ BÁO THỜI TIẾT',
-              style: GoogleFonts.beVietnamPro(
-                color: AppColors.muted,
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 1.3,
-              ),
-            ),
-            const SizedBox(height: 12),
-            NowcastBanner(result: nowcast),
-            const SizedBox(height: 16),
-            _ForecastDeck(outlook: outlook, scoreLine: scoreLine),
-            const SizedBox(height: 14),
-            _AlertSwitch(enabled: alertsEnabled, onChanged: onAlertsChanged),
-          ],
-        );
-      },
-    );
-  }
-}
-
-class _ForecastDeck extends StatelessWidget {
-  const _ForecastDeck({required this.outlook, required this.scoreLine});
-
-  final StationOutlook outlook;
-  final String? scoreLine;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    final reading = this.reading;
+    final live = stationLive ?? online;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
       children: [
-        SizedBox(
-          height: 132,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: outlook.slots.length,
-            separatorBuilder: (context, index) => const SizedBox(width: 10),
-            itemBuilder: (context, index) {
-              return _ForecastCard(
-                slot: outlook.slots[index],
-                emphasized: index == 0,
-              );
-            },
-          ),
-        ),
-        if (scoreLine != null) ...[
-          const SizedBox(height: 10),
-          Text(
-            scoreLine!,
-            style: GoogleFonts.beVietnamPro(
-              color: AppColors.muted,
-              fontSize: 12,
-              height: 1.35,
+        _Header(online: online, fresh: live),
+        const SizedBox(height: 18),
+        if (error != null) ...[
+          _Note(text: error!),
+          const SizedBox(height: 12),
+        ],
+        if (reading == null)
+          const _Note(text: 'Chưa có số liệu từ trạm.')
+        else ...[
+          if (!live)
+            const _Note(
+              text:
+                  'Trạm đang tắt hoặc mất sóng. Số bên dưới là lần gửi cuối, không phải số hiện tại.',
             ),
+          if (!live) const SizedBox(height: 12),
+          _StatusCard(reading: reading),
+          const SizedBox(height: 18),
+          _Temperature(reading: reading),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: _Metric(
+                  label: 'Độ ẩm',
+                  value: reading.humidityError ? '—' : '${reading.humidity}%',
+                  detail: reading.humidityError ? null : reading.humidityLabel,
+                  icon: Icons.water_drop_outlined,
+                  tint: const Color(0xFFE7F7FF),
+                  ink: const Color(0xFF0369A1),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _Metric(
+                  label: 'Ánh sáng',
+                  value: reading.lightError ? '—' : '${reading.brightness}%',
+                  detail: reading.lightError ? null : reading.lightLabel,
+                  icon: Icons.wb_sunny_outlined,
+                  tint: const Color(0xFFFFF6D8),
+                  ink: const Color(0xFFB45309),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _Metric(
+                  label: 'Mực nước',
+                  value: reading.waterError ? '—' : '${reading.water} mm',
+                  detail: reading.waterError ? null : reading.waterLabel,
+                  icon: Icons.waves_rounded,
+                  tint: const Color(0xFFE8F0FF),
+                  ink: const Color(0xFF1D4ED8),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: _Metric(
+                  label: 'Áp suất không khí',
+                  value: reading.pressureError
+                      ? '—'
+                      : '${reading.pressure.toStringAsFixed(0)} hPa',
+                  detail: reading.pressureError
+                      ? null
+                      : reading.pressureTrendLabel,
+                  icon: Icons.speed_outlined,
+                  tint: const Color(0xFFF3E8FF),
+                  ink: const Color(0xFF7C3AED),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          _AdviceCard(text: reading.pressureAdvice),
+          const SizedBox(height: 16),
+          _AlertSwitch(value: alertsOn, onChanged: onAlerts),
+          const SizedBox(height: 14),
+          Text(
+            _stamp(receivedAt, live: live, sampledAt: reading.sampledAt),
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Color(0xFF64748B), fontSize: 13),
           ),
         ],
       ],
@@ -923,54 +385,263 @@ class _ForecastDeck extends StatelessWidget {
   }
 }
 
-class _ForecastCard extends StatelessWidget {
-  const _ForecastCard({required this.slot, required this.emphasized});
+class _Header extends StatelessWidget {
+  const _Header({required this.online, required this.fresh});
 
-  final ForecastSlot slot;
-  final bool emphasized;
+  final bool online;
+  final bool fresh;
 
   @override
   Widget build(BuildContext context) {
-    final palette = SeverityPalette.of(slot.nowcast.severity);
+    return Row(
+      children: [
+        const Expanded(
+          child: Text(
+            'Trạm thời tiết',
+            style: TextStyle(
+              fontSize: 28,
+              fontWeight: FontWeight.w700,
+              color: Color(0xFF0F172A),
+              letterSpacing: -0.4,
+            ),
+          ),
+        ),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                Icons.circle,
+                size: 8,
+                color: fresh
+                    ? const Color(0xFF16A34A)
+                    : const Color(0xFFF59E0B),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                fresh ? 'Trực tiếp' : (online ? 'Mất trạm' : 'Đang nối'),
+                style: const TextStyle(
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xFF334155),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _StatusCard extends StatelessWidget {
+  const _StatusCard({required this.reading});
+
+  final StationReading reading;
+
+  @override
+  Widget build(BuildContext context) {
+    final look = _look(reading.status);
     return Container(
-      width: 118,
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
+      width: double.infinity,
+      padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(22),
         gradient: LinearGradient(
-          colors: [
-            palette.gradient.first.withValues(alpha: emphasized ? 0.95 : 0.55),
-            palette.gradient.last.withValues(alpha: emphasized ? 0.85 : 0.35),
-          ],
+          colors: look.colors,
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
-        border: Border.all(
-          color: Colors.white.withValues(alpha: emphasized ? 0.38 : 0.12),
-        ),
+        borderRadius: BorderRadius.circular(28),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          Icon(look.icon, color: look.ink, size: 28),
+          const SizedBox(height: 12),
           Text(
-            slot.label,
-            style: GoogleFonts.beVietnamPro(
-              color: Colors.white.withValues(alpha: 0.86),
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
+            reading.title,
+            style: TextStyle(
+              color: look.ink,
+              fontSize: 22,
+              fontWeight: FontWeight.w800,
+              height: 1.2,
             ),
           ),
-          const Spacer(),
-          Icon(slot.nowcast.icon, color: Colors.white, size: 26),
           const SizedBox(height: 8),
           Text(
-            shortForecastLabel(slot.nowcast.state),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: GoogleFonts.beVietnamPro(
-              color: Colors.white,
-              fontSize: 14,
-              fontWeight: FontWeight.w800,
+            reading.message,
+            style: TextStyle(
+              color: look.ink.withValues(alpha: 0.85),
+              fontSize: 15,
+              height: 1.4,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Temperature extends StatelessWidget {
+  const _Temperature({required this.reading});
+
+  final StationReading reading;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = reading.temperatureError
+        ? '—'
+        : reading.temperature.toStringAsFixed(0);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(vertical: 22),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(28),
+      ),
+      child: Column(
+        children: [
+          Text(
+            text,
+            style: const TextStyle(
+              fontSize: 84,
+              height: 0.95,
+              fontWeight: FontWeight.w600,
+              color: Color(0xFF0F172A),
+              letterSpacing: -2,
+            ),
+          ),
+          const Text(
+            '°C',
+            style: TextStyle(
+              fontSize: 18,
+              color: Color(0xFF64748B),
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Metric extends StatelessWidget {
+  const _Metric({
+    required this.label,
+    required this.value,
+    required this.icon,
+    required this.tint,
+    required this.ink,
+    this.detail,
+  });
+
+  final String label;
+  final String value;
+  final String? detail;
+  final IconData icon;
+  final Color tint;
+  final Color ink;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 14, 12, 14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(22),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: tint,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(icon, color: ink, size: 18),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            value,
+            style: const TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.w700,
+              color: Color(0xFF0F172A),
+            ),
+          ),
+          if (detail != null) ...[
+            const SizedBox(height: 2),
+            Text(
+              detail!,
+              style: TextStyle(
+                color: ink.withValues(alpha: 0.9),
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+          const SizedBox(height: 2),
+          Text(
+            label,
+            style: const TextStyle(color: Color(0xFF64748B), fontSize: 13),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AdviceCard extends StatelessWidget {
+  const _AdviceCard({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(
+            Icons.tips_and_updates_outlined,
+            color: Color(0xFF7C3AED),
+            size: 22,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Gợi ý thời tiết',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14,
+                    color: Color(0xFF0F172A),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  text,
+                  style: const TextStyle(
+                    color: Color(0xFF475569),
+                    fontSize: 14,
+                    height: 1.35,
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -980,721 +651,142 @@ class _ForecastCard extends StatelessWidget {
 }
 
 class _AlertSwitch extends StatelessWidget {
-  const _AlertSwitch({required this.enabled, required this.onChanged});
+  const _AlertSwitch({required this.value, required this.onChanged});
 
-  final bool enabled;
+  final bool value;
   final ValueChanged<bool> onChanged;
 
   @override
   Widget build(BuildContext context) {
-    final hint = kIsWeb
-        ? 'Bật công tắc để trình duyệt hỏi quyền. App báo khi sắp mưa hoặc trời quá nắng, và gửi bản tin trạm lúc 7 giờ sáng.'
-        : 'Báo khi sắp mưa, đang mưa, ngập hoặc trời quá nắng. Mỗi ngày lúc 7 giờ gửi bản tin tại trạm.';
-    return GlassPanel(
-      padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
-      radius: 20,
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(22),
+      ),
       child: Row(
         children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
-              gradient: const LinearGradient(
-                colors: [Color(0xFFF59E0B), Color(0xFFEF4444)],
-              ),
-            ),
-            child: const Icon(
-              Icons.notifications_active_rounded,
-              color: Colors.white,
-              size: 20,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
+          const Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Thông báo trên máy',
-                  style: GoogleFonts.beVietnamPro(
-                    color: AppColors.ink,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w800,
+                  'Thông báo',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 16,
+                    color: Color(0xFF0F172A),
                   ),
                 ),
-                const SizedBox(height: 2),
+                SizedBox(height: 2),
                 Text(
-                  hint,
-                  style: GoogleFonts.beVietnamPro(
-                    color: AppColors.muted,
-                    fontSize: 11.5,
-                    height: 1.35,
-                  ),
+                  'Báo khi trạm chuyển sang mưa, ngập hoặc nắng gắt',
+                  style: TextStyle(color: Color(0xFF64748B), fontSize: 13),
                 ),
               ],
             ),
           ),
-          Switch(value: enabled, onChanged: onChanged),
+          Switch(value: value, onChanged: onChanged),
         ],
       ),
     );
   }
 }
 
-class _AlertToast extends StatelessWidget {
-  const _AlertToast({required this.notice, required this.onDismiss});
+class _Note extends StatelessWidget {
+  const _Note({required this.text});
 
-  final StationNotice notice;
-  final VoidCallback onDismiss;
+  final String text;
 
   @override
   Widget build(BuildContext context) {
-    return DecoratedBox(
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(18),
-        gradient: const LinearGradient(
-          colors: [Color(0xFF9A3412), Color(0xFFF59E0B)],
-        ),
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
       ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
-        child: Row(
-          children: [
-            const Icon(Icons.notifications_active_rounded, color: Colors.white),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    notice.title,
-                    style: GoogleFonts.beVietnamPro(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w800,
-                      fontSize: 13,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    notice.body,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.beVietnamPro(
-                      color: Colors.white.withValues(alpha: 0.92),
-                      fontSize: 12,
-                      height: 1.35,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            IconButton(
-              onPressed: onDismiss,
-              icon: const Icon(Icons.close_rounded, color: Colors.white),
-            ),
-          ],
-        ),
-      ),
+      child: Text(text, style: const TextStyle(color: Color(0xFF334155))),
     );
   }
 }
 
-class _LoadingOrError extends StatelessWidget {
-  const _LoadingOrError({required this.message, required this.loading});
-
-  final String? message;
-  final bool loading;
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(28),
-        child: GlassPanel(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (loading)
-                const SizedBox(
-                  width: 28,
-                  height: 28,
-                  child: CircularProgressIndicator(strokeWidth: 2.4),
-                )
-              else
-                const Icon(
-                  Icons.cloud_off_rounded,
-                  color: AppColors.offline,
-                  size: 32,
-                ),
-              const SizedBox(height: 14),
-              Text(
-                loading
-                    ? 'Đang chờ bản tin trạm...'
-                    : 'Chưa hiển thị được dữ liệu',
-                textAlign: TextAlign.center,
-                style: GoogleFonts.beVietnamPro(
-                  color: AppColors.ink,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              if (message != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  message!,
-                  textAlign: TextAlign.center,
-                  style: GoogleFonts.beVietnamPro(
-                    color: AppColors.muted,
-                    height: 1.4,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _InlineNotice extends StatelessWidget {
-  const _InlineNotice({required this.message});
+class _BootError extends StatelessWidget {
+  const _BootError({required this.message});
 
   final String message;
 
   @override
   Widget build(BuildContext context) {
-    return GlassPanel(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      radius: 16,
-      child: Row(
-        children: [
-          const Icon(
-            Icons.error_outline_rounded,
-            color: AppColors.pending,
-            size: 18,
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              message,
-              style: GoogleFonts.beVietnamPro(
-                color: AppColors.faint,
-                fontSize: 12,
-                height: 1.35,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class NowcastBanner extends StatelessWidget {
-  const NowcastBanner({super.key, required this.result});
-
-  final NowcastResult result;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = SeverityPalette.of(result.severity);
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(28),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            colors: palette.gradient,
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          ),
-          borderRadius: BorderRadius.circular(28),
-          boxShadow: [
-            BoxShadow(
-              color: palette.gradient.last.withValues(alpha: 0.28),
-              blurRadius: 28,
-              offset: const Offset(0, 16),
-            ),
-          ],
-        ),
-        child: Stack(
-          children: [
-            Positioned(
-              right: -20,
-              top: -30,
-              child: Icon(
-                result.icon,
-                size: 150,
-                color: Colors.white.withValues(alpha: 0.08),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const _LiveClock(),
-                      const Spacer(),
-                      _Badge(label: palette.badge),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
-                    children: [
-                      Container(
-                        width: 52,
-                        height: 52,
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.16),
-                          borderRadius: BorderRadius.circular(18),
-                          border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.22),
-                          ),
-                        ),
-                        child: Icon(result.icon, color: Colors.white, size: 28),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 18),
-                  Text(
-                    result.title,
-                    style: GoogleFonts.beVietnamPro(
-                      color: Colors.white,
-                      fontSize: 26,
-                      height: 1.15,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.4,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    result.message,
-                    style: GoogleFonts.beVietnamPro(
-                      color: Colors.white.withValues(alpha: 0.92),
-                      fontSize: 14.5,
-                      height: 1.45,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
+    return Scaffold(
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(message),
         ),
       ),
     );
   }
 }
 
-class _LiveClock extends StatefulWidget {
-  const _LiveClock();
+class _Look {
+  const _Look(this.colors, this.ink, this.icon);
 
-  @override
-  State<_LiveClock> createState() => _LiveClockState();
-}
-
-class _LiveClockState extends State<_LiveClock> {
-  Timer? _timer;
-
-  @override
-  void initState() {
-    super.initState();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) {
-        setState(() {});
-      }
-    });
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final now = DateTime.now();
-    String two(int value) => value.toString().padLeft(2, '0');
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(
-          Icons.schedule_rounded,
-          color: Colors.white.withValues(alpha: 0.92),
-          size: 16,
-        ),
-        const SizedBox(width: 6),
-        Text(
-          '${two(now.hour)}:${two(now.minute)}:${two(now.second)}',
-          style: GoogleFonts.beVietnamPro(
-            color: Colors.white,
-            fontSize: 18,
-            fontWeight: FontWeight.w800,
-            letterSpacing: 0.4,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _Badge extends StatelessWidget {
-  const _Badge({required this.label});
-
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.18),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.28)),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        child: Text(
-          label,
-          style: GoogleFonts.beVietnamPro(
-            color: Colors.white,
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SensorGrid extends StatelessWidget {
-  const _SensorGrid({required this.reading, required this.columns});
-
-  final WeatherReading reading;
-  final int columns;
-
-  @override
-  Widget build(BuildContext context) {
-    final brightness = (100 - reading.light).clamp(0, 100);
-    final cards = [
-      SensorCard(
-        label: 'Nhiệt độ',
-        caption: 'Thang 0–50°C',
-        value: reading.temperature.toStringAsFixed(1),
-        unit: '°C',
-        progress: (reading.temperature / 50).clamp(0, 1).toDouble(),
-        icon: Icons.thermostat_rounded,
-        accent: AppColors.temperature,
-      ),
-      SensorCard(
-        label: 'Độ ẩm',
-        caption: 'Thang 0–100%',
-        value: '${reading.humidity}',
-        unit: '%',
-        progress: (reading.humidity / 100).clamp(0, 1).toDouble(),
-        icon: Icons.water_drop_rounded,
-        accent: AppColors.humidity,
-        ring: true,
-      ),
-      SensorCard(
-        label: 'Lượng mưa',
-        caption: 'Thang 0–40 mm',
-        value: '${reading.water}',
-        unit: 'mm',
-        progress: (reading.water / 40).clamp(0, 1).toDouble(),
-        icon: Icons.umbrella_rounded,
-        accent: AppColors.water,
-      ),
-      SensorCard(
-        label: 'Chỉ số ánh sáng',
-        caption: '0% tối · 100% sáng nhất',
-        value: '$brightness',
-        unit: '%',
-        progress: (brightness / 100).clamp(0, 1).toDouble(),
-        icon: Icons.light_mode_rounded,
-        accent: const Color(0xFFFBBF24),
-      ),
-    ];
-
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      itemCount: cards.length,
-      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: columns,
-        mainAxisSpacing: 14,
-        crossAxisSpacing: 14,
-        mainAxisExtent: 198,
-      ),
-      itemBuilder: (context, index) => cards[index],
-    );
-  }
-}
-
-class SensorCard extends StatelessWidget {
-  const SensorCard({
-    super.key,
-    required this.label,
-    required this.caption,
-    required this.value,
-    required this.unit,
-    required this.progress,
-    required this.icon,
-    required this.accent,
-    this.ring = false,
-  });
-
-  final String label;
-  final String caption;
-  final String value;
-  final String unit;
-  final double progress;
+  final List<Color> colors;
+  final Color ink;
   final IconData icon;
-  final Color accent;
-  final bool ring;
-
-  @override
-  Widget build(BuildContext context) {
-    return GlassPanel(
-      padding: const EdgeInsets.all(14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  color: accent.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(icon, color: accent, size: 18),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.beVietnamPro(
-                    color: AppColors.faint,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          if (ring) ...[
-            Expanded(
-              child: Center(
-                child: _RingGauge(
-                  progress: progress,
-                  color: accent,
-                  value: value,
-                  unit: unit,
-                ),
-              ),
-            ),
-            Text(
-              caption,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: GoogleFonts.beVietnamPro(
-                color: AppColors.muted,
-                fontSize: 11,
-              ),
-            ),
-          ] else ...[
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
-              children: [
-                Flexible(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      value,
-                      style: GoogleFonts.beVietnamPro(
-                        color: AppColors.ink,
-                        fontSize: 34,
-                        fontWeight: FontWeight.w700,
-                        height: 1,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 4),
-                Text(
-                  unit,
-                  style: GoogleFonts.beVietnamPro(
-                    color: accent,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ],
-            ),
-            const Spacer(),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(99),
-              child: LinearProgressIndicator(
-                value: progress,
-                minHeight: 8,
-                backgroundColor: Colors.white.withValues(alpha: 0.08),
-                color: accent,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              caption,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: GoogleFonts.beVietnamPro(
-                color: AppColors.muted,
-                fontSize: 11,
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
 }
 
-class _RingGauge extends StatelessWidget {
-  const _RingGauge({
-    required this.progress,
-    required this.color,
-    required this.value,
-    required this.unit,
-  });
-
-  final double progress;
-  final Color color;
-  final String value;
-  final String unit;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 96,
-      height: 96,
-      child: CustomPaint(
-        painter: _RingPainter(progress: progress, color: color),
-        child: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                value,
-                style: GoogleFonts.beVietnamPro(
-                  color: AppColors.ink,
-                  fontSize: 22,
-                  fontWeight: FontWeight.w800,
-                  height: 1,
-                ),
-              ),
-              Text(
-                unit,
-                style: GoogleFonts.beVietnamPro(
-                  color: color,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+_Look _look(StationStatus? status) {
+  return switch (status) {
+    StationStatus.sunny => const _Look(
+      [Color(0xFFFFF4C2), Color(0xFFFFE08A)],
+      Color(0xFF92400E),
+      Icons.wb_sunny_rounded,
+    ),
+    StationStatus.overcast => const _Look(
+      [Color(0xFFE8EEF6), Color(0xFFD5DEEA)],
+      Color(0xFF334155),
+      Icons.cloud_rounded,
+    ),
+    StationStatus.preRain => const _Look(
+      [Color(0xFFFFE8CC), Color(0xFFFFD0A0)],
+      Color(0xFF9A3412),
+      Icons.thunderstorm_outlined,
+    ),
+    StationStatus.raining => const _Look(
+      [Color(0xFFDDF3FF), Color(0xFFB9E0FF)],
+      Color(0xFF075985),
+      Icons.water_drop_rounded,
+    ),
+    StationStatus.flood => const _Look(
+      [Color(0xFFFFE4E4), Color(0xFFFFC9C9)],
+      Color(0xFF991B1B),
+      Icons.flood_rounded,
+    ),
+    _ => const _Look(
+      [Color(0xFFF1F5F9), Color(0xFFE2E8F0)],
+      Color(0xFF334155),
+      Icons.query_stats_rounded,
+    ),
+  };
 }
 
-class _RingPainter extends CustomPainter {
-  const _RingPainter({required this.progress, required this.color});
-
-  final double progress;
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    const stroke = 8.0;
-    final rect = Offset.zero & size;
-    final arc = rect.deflate(stroke / 2);
-    final track = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = stroke
-      ..strokeCap = StrokeCap.round
-      ..color = Colors.white.withValues(alpha: 0.08);
-    final value = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = stroke
-      ..strokeCap = StrokeCap.round
-      ..color = color;
-    canvas.drawArc(arc, 0, math.pi * 2, false, track);
-    canvas.drawArc(
-      arc,
-      -math.pi / 2,
-      math.pi * 2 * progress.clamp(0, 1),
-      false,
-      value,
-    );
+String _stamp(DateTime? receivedAt, {required bool live, DateTime? sampledAt}) {
+  if (!live) {
+    final mark = sampledAt?.toLocal() ?? receivedAt;
+    if (mark == null) return 'Trạm đang tắt';
+    final hh = mark.hour.toString().padLeft(2, '0');
+    final mm = mark.minute.toString().padLeft(2, '0');
+    final ss = mark.second.toString().padLeft(2, '0');
+    return 'Lần gửi cuối $hh:$mm:$ss';
   }
-
-  @override
-  bool shouldRepaint(covariant _RingPainter oldDelegate) {
-    return oldDelegate.progress != progress || oldDelegate.color != color;
-  }
-}
-
-class GlassPanel extends StatelessWidget {
-  const GlassPanel({
-    super.key,
-    required this.child,
-    this.padding = const EdgeInsets.all(16),
-    this.radius = 24,
-  });
-
-  final Widget child;
-  final EdgeInsets padding;
-  final double radius;
-
-  @override
-  Widget build(BuildContext context) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(radius),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: [
-                Colors.white.withValues(alpha: 0.12),
-                Colors.white.withValues(alpha: 0.05),
-              ],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-            borderRadius: BorderRadius.circular(radius),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.22),
-                blurRadius: 24,
-                offset: const Offset(0, 12),
-              ),
-            ],
-          ),
-          child: Padding(padding: padding, child: child),
-        ),
-      ),
-    );
-  }
+  if (receivedAt == null) return 'Chưa nhận số liệu';
+  final age = DateTime.now().difference(receivedAt).inSeconds;
+  final hh = receivedAt.hour.toString().padLeft(2, '0');
+  final mm = receivedAt.minute.toString().padLeft(2, '0');
+  final ss = receivedAt.second.toString().padLeft(2, '0');
+  if (age < 3) return 'Cập nhật $hh:$mm:$ss · vừa xong';
+  return 'Cập nhật $hh:$mm:$ss · cách $age giây';
 }

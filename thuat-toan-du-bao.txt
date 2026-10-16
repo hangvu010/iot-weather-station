@@ -1,100 +1,64 @@
 Ghi chú thuật toán cho nhóm
 App chỉ dùng số đo tại trạm. Không còn dự báo vùng.
 
+Trạng thái hiện tại do firmware Wemos kết luận, ghi vào current_weather.status
+cùng title, message, alert_rank. Banner và cảnh báo tức thời trên app đọc các trường này.
+
+Mỗi mẫu có cờ lỗi từng cảm biến và sampled_at (giây Unix, NTP, time_valid = true).
+DHT lỗi thì không có humidity, humidity_error = true; light và water vẫn được gửi.
+BMP280 lỗi thì pressure_error = true (bit 0x10 trên UART).
+App hiện gạch ngang ở ô cảm biến lỗi, không lấy số 0 làm số đo thật.
+
+
 light trong code là độ tối (0 sáng, 100 tối).
 Ô "Chỉ số ánh sáng" trên màn hình là 100 - light.
 
+pressure là áp suất không khí (hPa) từ BMP280 trên Uno.
+Wemos ghi mẫu áp suất khoảng mỗi 30 giây (buffer ~20 phút).
+pressure_delta là (áp suất hiện tại − mẫu cũ trong buffer), ưu tiên mẫu ≥ ~10 phút nếu có; đơn vị hPa.
+Âm nghĩa là áp suất đang giảm. Ngưỡng sắp mưa: pressure_delta ≤ −1.5 hPa.
 
-Trạng thái lúc này, lib/nowcast.dart, hàm evaluateNowcasting
+
+UART Uno → Wemos (checksum XOR cuối dòng):
+T:..|H:..|L:..|W:..|M:..|P:1008.25|F:..|N:..|X:..
+
+Cờ lỗi F (hex):
+0x01 nhiệt độ, 0x02 ẩm, 0x04 ánh sáng, 0x08 nước, 0x10 áp suất.
+
+
+Trạng thái lúc này, firmware/wemos/wemos.ino, hàm classify
 Xét từ trên xuống, gặp cái nào đúng thì dừng.
 
 Nước từ 25 mm trở lên: ngập. Tiêu đề "CẢNH BÁO NGẬP LỤT!"
 Nước lớn hơn 1 mm và nhỏ hơn 25 mm: đang mưa. "TRỜI ĐANG CÓ MƯA"
-Nước không quá 1 mm, ẩm từ 85%, độ tối từ 75%: sắp mưa dông. "CẢNH BÁO SẮP CÓ MƯA DÔNG"
-Nước không quá 1 mm, độ tối từ 60% đến dưới 75%: nhiều mây. "TRỜI NHIỀU MÂY / ÂM U"
+Nước không quá 1 mm, và một trong hai:
+  (a) ẩm từ 85%, độ tối từ 75%, trời đang tối thêm so với ≥ 8 giây trước (gettingDark +15)
+  (b) ẩm từ 80% và áp suất đang giảm (pressure_delta ≤ −1.5 hPa)
+→ sắp mưa dông. "CẢNH BÁO SẮP CÓ MƯA DÔNG"
+  Nếu chỉ (b) thì message nhấn mạnh áp suất giảm.
+Nước không quá 1 mm, độ tối từ 60%: nhiều mây. "TRỜI NHIỀU MÂY / ÂM U"
 Nước không quá 1 mm, độ tối dưới 60%, ẩm dưới 80%: nắng. "TRỜI NẮNG RÁO"
 Còn lại: đang theo dõi.
 
-Nhiệt độ không đổi các trạng thái trên.
-Từ 35°C app tính thêm câu oi bức, từ 18°C trở xuống tính câu se lạnh, nhưng hai câu này không hiện trên banner.
+Không có gettingDark và không có áp suất giảm thì không báo pre_rain chỉ vì ẩm cao + tối
+(giảm báo giả ban đêm).
 
-Hạng để quyết định có gửi thông báo mưa hay không:
+Nhiệt độ không đổi các trạng thái trên.
+Từ 35°C, độ tối dưới 60%, nước ≤ 1 mm: sun_alert = true (nắng gắt).
+
+Hạng alert_rank:
 sắp mưa = 1, đang mưa = 2, ngập = 3. Mây, nắng, theo dõi = 0.
 
 
-Khả năng mưa, lib/fuzzy_nowcast.dart
-Luật mờ. Mỗi luật lấy min của các điều kiện, rồi lấy trung bình có trọng số.
-Ra số 0-99. Không hiện thành thanh % trên màn hình.
-
-Nước từ 20 mm lên 26 mm, lực ngập từ 0.5 trở lên thì trả 99 luôn, không xét luật khác.
-
-Các luật còn lại:
-nước mưa (hình thang 1, 4, 24, 30 mm) -> 93
-ẩm bão hòa và trời tối -> 84
-ẩm cao và trời tối -> 76
-ẩm cao và mây vừa -> 60
-mây vừa, đất khô -> 44
-trời quang, ẩm thấp, đất khô -> 12
-ẩm vừa, trời quang, đất khô -> 18
-không luật nào cháy -> 20
-
-lib/outlook.dart, hàm estimateRainChance, nâng sàn cho khớp trạng thái:
-ngập hoặc nước từ 25 mm: ít nhất 99
-đang mưa hoặc nước hơn 1 mm: ít nhất 88
-
-
-Điểm sương, lib/indices.dart, dewPointCelsius
-Công thức Magnus, a = 17.625, b = 243.04.
-gamma = ln(RH) + aT / (b + T)
-điểm sương = b * gamma / (a - gamma)
-RH kẹp từ 1% đến 100%. Tính xong để trong máy, không hiện.
-
-
-Chỉ số nóng, cùng file, heatIndexCelsius
-Dưới 27°C thì trả lại nhiệt độ đo được.
-Từ 27°C đổi sang °F, dùng đa thức Rothfusz, rồi đổi về °C.
-Có hai chỗ cộng trừ thêm: ẩm dưới 13%, và ẩm trên 85% khi nhiệt nằm trong khoảng hẹp.
-Cũng không hiện ra màn hình.
-
-
-Xu hướng, lib/smoothing.dart và lib/outlook.dart
-Cần ít nhất 2 mẫu, cách nhau từ 20 giây. Lưu tối đa 48 mẫu hoặc 6 giờ.
-
-3 mẫu trở lên: Holt, alpha 0.45, beta 0.25, rồi đổi độ dốc ra mỗi phút.
-Đúng 2 mẫu: lấy số sau trừ số trước, chia cho số phút.
-Chưa đủ mẫu: giữ nguyên số hiện tại, không bịa thêm mưa.
-
-Kẹp độ dốc mỗi phút: ẩm ±2, độ tối ±3, nước ±1.
-
-
-Dự báo 15, 30, 60 phút, lib/outlook.dart
-Mốc "Bây giờ" luôn là số đang đo.
-
-Chuỗi chưa đủ 10 phút thì các mốc sau giữ y số hiện tại, không tăng % mưa.
-
-Đủ 10 phút thì kéo ẩm, độ tối, nước theo độ dốc.
-Chỉ cho trạng thái xấu hơn khi ẩm và độ tối cùng đang tăng, hoặc nước đã tăng ít nhất 1 mm trong cửa sổ vừa đo (tính tối đa 15 phút).
-Nếu không đủ điều kiện đó mà đường xu hướng vẫn đang xuống, mốc sau được nhẹ hơn.
-
-
-Thông báo, lib/station_notices.dart và lib/rain_alerts.dart
-Một công tắc cho cả ba.
-
-Mưa: trong 30 phút tới, chỉ báo khi hạng cao hơn lần đã báo. Tắt công tắc thì giữ hạng cũ.
-Nắng gắt: từ 35°C, độ tối dưới 60%, nước không quá 1 mm.
-Lời nhắn: mặc áo chống nắng, đội nón, uống nhiều nước.
-Báo một lần lúc vừa nắng gắt. Hết nắng thì lần sau được báo lại.
-7 giờ sáng: bản tin tại trạm, giờ Việt Nam. Gồm trạng thái, nhiệt độ, ẩm, mưa, ánh sáng.
-Nội dung lấy từ bản tin cảm biến mới nhất app đã nhận, rồi đặt lịch trên máy.
-
-
-Đối chiếu, lib/forecast_ledger.dart
-Giữ dự báo 15 phút, rồi so với nước đo sau đó.
-Có mưa thật nếu nước tăng so với lúc dự báo, hoặc nước hơn 1 mm.
-Đúng khi đoán có mưa và thực tế có mưa, hoặc cả hai đều không.
-Giữ 20 lần gần nhất. Có kết quả thì hiện một dòng dưới các thẻ dự báo.
+Cảnh báo trên app (lib/alerts.dart) và Android StationWatchService
+Một công tắc cho cả nhóm.
+- Đổi sang pre_rain / raining / flood
+- Nước từ khô (≤ 1 mm) sang ướt (> 1 mm)
+- Nắng gắt (sun_alert) — báo một lần đến khi hết nắng
+- Áp suất giảm nhanh (pressure_delta ≤ −1.5 hPa) khi chưa mưa/ngập — báo một lần đến khi ΔP hết ngưỡng
 
 
 Trên màn hình
-Hiện nhiệt độ, độ ẩm, lượng mưa, chỉ số ánh sáng, đồng hồ, banner trạng thái, thẻ 15 đến 60 phút, công tắc thông báo.
-Điểm sương, chỉ số nóng, % luật mờ, tên thuật toán xu hướng: có tính, không hiện.
+Hiện nhiệt độ, độ ẩm, lượng mưa, chỉ số ánh sáng, áp suất (hPa) kèm dòng xu hướng ΔP,
+đồng hồ, banner trạng thái, công tắc thông báo.
+LCD Uno thêm trang "Ap suat".

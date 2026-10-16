@@ -31,17 +31,19 @@ Xét từ trên xuống, gặp cái nào đúng thì dừng.
 
 Nước từ 25 mm trở lên: ngập. Tiêu đề "CẢNH BÁO NGẬP LỤT!"
 Nước lớn hơn 1 mm và nhỏ hơn 25 mm: đang mưa. "TRỜI ĐANG CÓ MƯA"
-Nước không quá 1 mm, và một trong hai:
-  (a) ẩm từ 85%, độ tối từ 75%, trời đang tối thêm so với ≥ 8 giây trước (gettingDark +15)
-  (b) ẩm từ 80% và áp suất đang giảm (pressure_delta ≤ −1.5 hPa)
-→ sắp mưa dông. "CẢNH BÁO SẮP CÓ MƯA DÔNG"
-  Nếu chỉ (b) thì message nhấn mạnh áp suất giảm.
+Nước không quá 1 mm → xét sắp mưa:
+  * Khi BMP ổn (pressure_error = false):
+      ẩm từ 80% và pressure_delta ≤ −1.5 hPa → sắp mưa.
+      (Không dùng ẩm + tối để tránh nhầm đêm / sương mù.)
+  * Khi BMP lỗi (pressure_error = true) — dự phòng như giữa kỳ:
+      ẩm từ 85%, độ tối từ 75%, trời đang tối thêm (gettingDark +15) → sắp mưa.
+      Message ghi rõ đang dùng nhánh dự phòng vì áp suất lỗi.
 Nước không quá 1 mm, độ tối từ 60%: nhiều mây. "TRỜI NHIỀU MÂY / ÂM U"
 Nước không quá 1 mm, độ tối dưới 60%, ẩm dưới 80%: nắng. "TRỜI NẮNG RÁO"
 Còn lại: đang theo dõi.
 
-Không có gettingDark và không có áp suất giảm thì không báo pre_rain chỉ vì ẩm cao + tối
-(giảm báo giả ban đêm).
+Mới bật máy: buffer áp suất chưa đủ → pressure_delta ~ 0 → chưa kích pre_rain theo khí áp
+(đúng ý: chờ có xu hướng thật, không báo oan vì tối + ẩm).
 
 Nhiệt độ không đổi các trạng thái trên.
 Từ 35°C, độ tối dưới 60%, nước ≤ 1 mm: sun_alert = true (nắng gắt).

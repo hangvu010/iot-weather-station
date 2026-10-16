@@ -89,10 +89,9 @@ Xét từ trên xuống:
 
 1. Nước ≥ 25 mm → **ngập** (rank 3)
 2. 1 mm < nước < 25 → **đang mưa** (rank 2)
-3. Nước ≤ 1 mm và:
-   - (ẩm ≥ 85% và tối ≥ 75% và trời đang tối thêm), **hoặc**
-   - (ẩm ≥ 80% và `pressure_delta` ≤ −1.5 hPa)
-   → **sắp mưa** (rank 1)
+3. Nước ≤ 1 mm → **sắp mưa** (rank 1):
+   - BMP ổn: ẩm ≥ 80% và `pressure_delta` ≤ −1.5 hPa
+   - BMP lỗi: dự phòng ẩm ≥ 85% + tối ≥ 75% + đang tối thêm (tránh nhầm đêm/sương khi có khí áp)
 4. Nước ≤ 1 và tối ≥ 60 → nhiều mây
 5. Nước ≤ 1, tối < 60, ẩm < 80 → nắng
 6. Còn lại → đang theo dõi

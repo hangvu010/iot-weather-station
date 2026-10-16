@@ -29,7 +29,7 @@ Thư viện Arduino: **Adafruit BMP280**.
 ### 3. Vì sao cần áp suất (1 phút)
 - Áp suất giảm thường báo hệ thống xấu sắp tới.
 - Que nước chỉ biết khi đã mưa; áp suất giúp **báo sớm**.
-- Ngưỡng firmware: ẩm ≥ 80% và ΔP ≤ −1.5 hPa → `pre_rain` (hoặc luật cũ ẩm+tối+đang tối thêm).
+- Ngưỡng firmware: ẩm ≥ 80% và ΔP ≤ −1.5 hPa → `pre_rain`. Luật ẩm+tối chỉ khi BMP lỗi.
 
 ### 4. Demo trạng thái quen thuộc (2–3 phút) — giữ điểm giữa kỳ
 - Trời khô / nắng hoặc mây: banner tương ứng.
@@ -58,7 +58,7 @@ Thư viện Arduino: **Adafruit BMP280**.
 |---------|----------------|
 | Đo thế nào? | BMP280 I2C, `readPressure()/100` → hPa |
 | Gửi đi đâu? | UART field `P:` → Wemos → Firebase `pressure` |
-| Sắp mưa thế nào? | classify: ẩm+tối+đang tối **hoặc** ẩm≥80 + ΔP≤−1.5 |
+| Sắp mưa thế nào? | Ưu tiên ẩm≥80 + ΔP≤−1.5; ẩm+tối chỉ khi BMP lỗi |
 | Sao không hiệu chỉnh độ cao? | Dùng xu hướng tương đối, trạm cố định |
 
 ---

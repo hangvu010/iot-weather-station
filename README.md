@@ -34,4 +34,9 @@ flutter run
 
 Cài điện thoại bằng file `build/app/outputs/flutter-apk/app-release.apk`.
 
+Trên app còn có:
+- Gợi ý thời tiết bằng lời (không hiện số ΔP thô)
+- Biểu đồ áp suất ~2 giờ (lưu trên máy khi app nhận Firebase)
+- Lịch sử cảnh báo ngắn; nếu “sắp mưa / áp suất giảm” rồi sau đó có mưa sẽ ghi **Đúng**
+
 Báo cáo cuối kỳ: `bao-cao-cuoi-ky.md`. Kịch bản demo: `huong-dan-demo-cuoi-ky.md`.

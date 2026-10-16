@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:weather_nowcasting/alerts.dart';
 import 'package:weather_nowcasting/reading.dart';
+import 'package:weather_nowcasting/station_log.dart';
 
 const _watchChannel = MethodChannel('station_watch');
 
@@ -79,7 +80,8 @@ class StationScreen extends StatefulWidget {
 }
 
 class _StationScreenState extends State<StationScreen> {
-  final _alerts = StationAlerts();
+  final _log = StationLog();
+  late final StationAlerts _alerts = StationAlerts(log: _log);
   StreamSubscription<DatabaseEvent>? _weatherSub;
   StreamSubscription<DatabaseEvent>? _linkSub;
   Timer? _clockTimer;
@@ -103,6 +105,7 @@ class _StationScreenState extends State<StationScreen> {
   }
 
   Future<void> _start() async {
+    await _log.load();
     await _alerts.init();
     final enabled = await _alerts.loadEnabled();
     if (mounted) setState(() => _alertsOn = enabled);
@@ -150,7 +153,9 @@ class _StationScreenState extends State<StationScreen> {
         });
         try {
           final popup = await _alerts.onReading(reading, enabled: _alertsOn);
-          if (popup != null && mounted) _popAlert(popup.title, popup.body);
+          if (!mounted) return;
+          setState(() {});
+          if (popup != null) _popAlert(popup.title, popup.body);
         } catch (error) {
           debugPrint('Không hiện được cảnh báo: $error');
         }
@@ -262,6 +267,8 @@ class _StationScreenState extends State<StationScreen> {
                 onAlerts: _toggleAlerts,
                 receivedAt: _receivedAt,
                 stationLive: _stationLive,
+                alertLog: List<AlertLogEntry>.from(_log.alerts),
+                pressureLog: List<PressureSample>.from(_log.pressureWindow),
               ),
       ),
     );
@@ -278,6 +285,8 @@ class StationView extends StatelessWidget {
     required this.onAlerts,
     this.receivedAt,
     this.stationLive,
+    this.alertLog = const [],
+    this.pressureLog = const [],
   });
 
   final StationReading? reading;
@@ -287,6 +296,8 @@ class StationView extends StatelessWidget {
   final ValueChanged<bool> onAlerts;
   final DateTime? receivedAt;
   final bool? stationLive;
+  final List<AlertLogEntry> alertLog;
+  final List<PressureSample> pressureLog;
 
   @override
   Widget build(BuildContext context) {
@@ -371,6 +382,10 @@ class StationView extends StatelessWidget {
           ),
           const SizedBox(height: 10),
           _AdviceCard(text: reading.pressureAdvice),
+          const SizedBox(height: 16),
+          _PressureChart(samples: pressureLog),
+          const SizedBox(height: 16),
+          _AlertHistory(entries: alertLog),
           const SizedBox(height: 16),
           _AlertSwitch(value: alertsOn, onChanged: onAlerts),
           const SizedBox(height: 14),
@@ -644,6 +659,189 @@ class _AdviceCard extends StatelessWidget {
               ],
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PressureChart extends StatelessWidget {
+  const _PressureChart({required this.samples});
+
+  final List<PressureSample> samples;
+
+  @override
+  Widget build(BuildContext context) {
+    final enough = samples.length >= 2;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(22),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Áp suất 2 giờ gần đây',
+            style: TextStyle(
+              fontWeight: FontWeight.w700,
+              fontSize: 16,
+              color: Color(0xFF0F172A),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            enough
+                ? 'Đường đi xuống = khí áp giảm, trời dễ xấu hơn.'
+                : 'Đang gom mẫu… để app mở khoảng vài phút sẽ có đường.',
+            style: const TextStyle(color: Color(0xFF64748B), fontSize: 13),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            height: 120,
+            width: double.infinity,
+            child: enough
+                ? CustomPaint(painter: _PressurePainter(samples))
+                : const Center(
+                    child: Text(
+                      'Chưa đủ dữ liệu',
+                      style: TextStyle(color: Color(0xFF94A3B8)),
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PressurePainter extends CustomPainter {
+  _PressurePainter(this.samples);
+
+  final List<PressureSample> samples;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (samples.length < 2) return;
+    final minH = samples.map((s) => s.hpa).reduce((a, b) => a < b ? a : b);
+    final maxH = samples.map((s) => s.hpa).reduce((a, b) => a > b ? a : b);
+    final span = (maxH - minH).abs() < 0.2 ? 0.2 : (maxH - minH);
+    final minT = samples.first.at.millisecondsSinceEpoch.toDouble();
+    final maxT = samples.last.at.millisecondsSinceEpoch.toDouble();
+    final tSpan = (maxT - minT).abs() < 1 ? 1.0 : (maxT - minT);
+
+    final path = Path();
+    for (var i = 0; i < samples.length; i++) {
+      final s = samples[i];
+      final x = ((s.at.millisecondsSinceEpoch - minT) / tSpan) * size.width;
+      final y = size.height -
+          ((s.hpa - minH) / span) * (size.height - 8) -
+          4;
+      if (i == 0) {
+        path.moveTo(x, y);
+      } else {
+        path.lineTo(x, y);
+      }
+    }
+
+    final grid = Paint()
+      ..color = const Color(0xFFE2E8F0)
+      ..strokeWidth = 1;
+    canvas.drawLine(Offset(0, size.height / 2), Offset(size.width, size.height / 2), grid);
+
+    final line = Paint()
+      ..color = const Color(0xFF7C3AED)
+      ..strokeWidth = 2.5
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    canvas.drawPath(path, line);
+  }
+
+  @override
+  bool shouldRepaint(covariant _PressurePainter oldDelegate) {
+    return oldDelegate.samples != samples;
+  }
+}
+
+class _AlertHistory extends StatelessWidget {
+  const _AlertHistory({required this.entries});
+
+  final List<AlertLogEntry> entries;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(22),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Lịch sử cảnh báo',
+            style: TextStyle(
+              fontWeight: FontWeight.w700,
+              fontSize: 16,
+              color: Color(0xFF0F172A),
+            ),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Sắp mưa / áp suất giảm rồi sau đó có mưa sẽ ghi “Đúng”.',
+            style: TextStyle(color: Color(0xFF64748B), fontSize: 13),
+          ),
+          const SizedBox(height: 10),
+          if (entries.isEmpty)
+            const Text(
+              'Chưa có cảnh báo nào.',
+              style: TextStyle(color: Color(0xFF94A3B8), fontSize: 14),
+            )
+          else
+            ...entries.take(8).map((e) {
+              final hm =
+                  '${e.at.hour.toString().padLeft(2, '0')}:${e.at.minute.toString().padLeft(2, '0')}';
+              final mark = e.verified == true
+                  ? ' · Đúng'
+                  : (e.kind == 'pre_rain' || e.kind == 'pressure'
+                      ? ' · Chờ mưa'
+                      : '');
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Row(
+                  children: [
+                    Text(
+                      hm,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF334155),
+                        fontSize: 14,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        '${e.label}$mark',
+                        style: TextStyle(
+                          color: e.verified == true
+                              ? const Color(0xFF15803D)
+                              : const Color(0xFF475569),
+                          fontSize: 14,
+                          fontWeight: e.verified == true
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
         ],
       ),
     );

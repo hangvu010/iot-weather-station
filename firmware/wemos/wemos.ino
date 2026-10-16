@@ -262,7 +262,7 @@ bool pressureFalling(float delta) {
 }
 
 Verdict classify(float temp, int humidity, int light, int water, uint8_t flags,
-                 bool darker, bool pressureDrop) {
+                 bool darker, bool pressureDrop, bool pressureOk) {
   bool waterOk = (flags & 0x08) == 0;
   bool humOk = (flags & 0x02) == 0;
   bool lightOk = (flags & 0x04) == 0;
@@ -275,15 +275,17 @@ Verdict classify(float temp, int humidity, int light, int water, uint8_t flags,
     return {"raining", 2, "TRỜI ĐANG CÓ MƯA",
             "Mực nước tích lũy đang tăng. Hãy mang theo áo mưa khi ra ngoài."};
   }
-  // Sắp mưa: luật cũ (ẩm + tối + đang tối thêm) HOẶC ẩm cao + áp suất giảm.
+  // Sắp mưa: ưu tiên khí áp. Chỉ khi BMP lỗi mới dùng nhánh ẩm + tối (giữa kỳ).
+  // Tránh báo giả ban đêm / sương mù (tối + ẩm cao nhưng áp suất ổn).
   if (waterOk && water <= 1 && humOk) {
-    bool classic = lightOk && humidity >= 85 && light >= 75 && darker;
-    bool byPressure = humidity >= 80 && pressureDrop;
-    if (classic || byPressure) {
+    if (pressureOk) {
+      if (humidity >= 80 && pressureDrop) {
+        return {"pre_rain", 1, "CẢNH BÁO SẮP CÓ MƯA DÔNG",
+                "Độ ẩm cao và áp suất không khí đang giảm nhanh."};
+      }
+    } else if (lightOk && humidity >= 85 && light >= 75 && darker) {
       return {"pre_rain", 1, "CẢNH BÁO SẮP CÓ MƯA DÔNG",
-              byPressure && !classic
-                  ? "Độ ẩm cao và áp suất không khí đang giảm nhanh."
-                  : "Độ ẩm cao và trời đang tối lên so với lúc trước."};
+              "Cảm biến áp suất lỗi. Dự báo tạm theo độ ẩm và trời đang tối lên."};
     }
   }
   if (waterOk && water <= 1 && lightOk && light >= 60) {
@@ -533,7 +535,7 @@ void handleLine(char* line) {
   bool drop = pressureFalling(deltaP);
 
   Verdict verdict = classify(temp, humidity, light, water, raw.flags,
-                             gettingDark(light, lightOk), drop);
+                             gettingDark(light, lightOk), drop, pressureOk);
   bool tempOk = (raw.flags & 0x01) == 0;
   bool waterOk = (raw.flags & 0x08) == 0;
   bool sun = tempOk && waterOk && lightOk && temp >= 35.0f && light < 60 && water <= 1;

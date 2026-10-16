@@ -10,7 +10,7 @@ The system uses **only on-site measurements**. It does not call regional weather
 
 - Live station status: sunny, overcast, pre-rain, raining, flood, monitoring
 - Sensors: temperature, humidity, light (darkness), water level, **barometric pressure (BMP280)**
-- Earlier pre-rain detection using **humidity + falling pressure** (in addition to humidity + darkening light)
+- Pre-rain primarily from **humidity + falling pressure**; midterm light/humidity path only if BMP280 fails
 - 16×2 I2C LCD with rotating pages (including pressure) and clock
 - Local buzzer when alert rank ≥ 1
 - Flutter app:
@@ -135,10 +135,9 @@ Evaluated top-down in `classify()`:
 
 1. Water ≥ 25 mm → **flood** (rank 3)
 2. 1 mm < water < 25 → **raining** (rank 2)
-3. Water ≤ 1 and either:
-   - humidity ≥ 85, darkness ≥ 75, and light is getting darker (+15 vs ≥ 8 s ago), **or**
-   - humidity ≥ 80 and `pressure_delta` ≤ −1.5 hPa  
-   → **pre_rain** (rank 1)
+3. Water ≤ 1 → **pre_rain** (rank 1) when:
+   - **BMP OK:** humidity ≥ 80 and `pressure_delta` ≤ −1.5 hPa  
+   - **BMP fault only:** humidity ≥ 85, darkness ≥ 75, and light getting darker (midterm fallback; avoids night/fog false alarms when pressure works)
 4. Water ≤ 1, darkness ≥ 60 → **overcast**
 5. Water ≤ 1, darkness < 60, humidity < 80 → **sunny**
 6. Else → **monitoring**

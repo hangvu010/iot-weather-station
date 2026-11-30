@@ -4,11 +4,13 @@
 #include <string.h>
 #include <stdlib.h>
 
-// Dien vao dung gia tri dang dung trong ban nap cu. Khong commit mat khau len git.
-#define WIFI_SSID "HONOR X7d"
-#define WIFI_PASSWORD "1234567890"
-#define FIREBASE_URL "https://arduino-weather-station-2173f-default-rtdb.asia-southeast1.firebasedatabase.app"
-#define FIREBASE_AUTH "uGiEKWil7U2NYi0INYhRWixzKkp8BYF81O557yib"
+// Sao chép secrets.h.example thành secrets.h rồi điền giá trị thật.
+// secrets.h nằm trong .gitignore.
+#if __has_include("secrets.h")
+#include "secrets.h"
+#else
+#error "Tao firmware/wemos/secrets.h tu secrets.h.example truoc khi nap."
+#endif
 
 // UART cung: chan TX/RX in san tren D1 Mini (GPIO1 / GPIO3).
 // Khong Serial.print log o day, vi cung day noi voi Uno.

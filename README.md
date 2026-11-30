@@ -1,257 +1,110 @@
-# Weather Nowcasting Station
+# Trạm thời tiết khôn
 
-Local weather monitoring station: sensors on **Arduino Uno**, on-device classification on **Wemos D1 Mini (ESP8266)**, live sync via **Firebase Realtime Database**, and an **Android app (Flutter)** for readings, plain-language tips, alerts, and short history.
+Hệ thống đo thời tiết tại chỗ: cảm biến trên **Arduino Uno**, phân loại trên **Wemos D1 Mini**, đồng bộ **Firebase**, màn hình trên **app Flutter (Android)**.
 
-The system uses **only on-site measurements**. It does not call regional weather APIs.
+Chỉ dùng số đo tại trạm. Không gọi API dự báo vùng.
 
----
-
-## Features
-
-- Live station status: sunny, overcast, pre-rain, raining, flood, monitoring
-- Sensors: temperature, humidity, light (darkness), water level, **barometric pressure (BMP280)**
-- Pre-rain primarily from **humidity + falling pressure**; midterm light/humidity path only if BMP280 fails
-- 16×2 I2C LCD with rotating pages (including pressure) and clock
-- Local buzzer when alert rank ≥ 1
-- Flutter app:
-  - Status banner from firmware
-  - Human-readable labels (e.g. humidity comfort, light, dry/wet, pressure trend)
-  - Weather tip card in Vietnamese
-  - ~2-hour pressure chart (samples stored on the phone)
-  - Alert history with simple verification (“Đúng” when rain follows a pre-rain / pressure-drop warning)
-- Android foreground service for alerts when the app is in the background
-- Sensor error flags (broken DHT / BMP still allow other channels to display)
-
----
-
-## System architecture
+## Tổng quan
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│  DHT11 · LDR · water · BMP280 · LCD · buzzer            │
-│                    Arduino Uno                          │
-│              sample ~2 s · UART 9600                    │
-└──────────────────────────┬──────────────────────────────┘
-                           │  T|H|L|W|M|P|F|N|X (XOR)
-                           ▼
-┌─────────────────────────────────────────────────────────┐
-│              Wemos D1 Mini (ESP8266)                    │
-│   classify · pressure trend · NTP / phone clock · WiFi  │
-└──────────────────────────┬──────────────────────────────┘
-                           │
-                           ▼
-              Firebase Realtime Database
-                 /current_weather
-                    │           │
-                    ▼           ▼
-              Flutter app   StationWatchService
+Cảm biến → Arduino Uno → UART → Wemos D1 Mini → Firebase → App Flutter
 ```
 
-| Layer | Path | Role |
-|-------|------|------|
-| Uno firmware | [`firmware/uno/uno.ino`](firmware/uno/uno.ino) | Sense, LCD, buzzer, UART TX |
-| Wemos firmware | [`firmware/wemos/wemos.ino`](firmware/wemos/wemos.ino) | Classify, Firebase upload, status/clock back to Uno |
-| Flutter | [`lib/`](lib/) | UI, tips, chart, alert log |
-| Android native | [`android/.../StationWatchService.kt`](android/app/src/main/kotlin/com/example/weather_nowcasting/StationWatchService.kt) | Background poll + full-screen alerts |
+| Thành phần | Việc làm |
+|---|---|
+| DHT11, LDR, cảm biến nước, BMP280, LCD, còi | Đo nhiệt độ, ẩm, ánh sáng, mưa, áp suất; hiện LCD; kêu cảnh báo |
+| Arduino Uno | Đọc cảm biến, gửi khung UART, hiện LCD |
+| Wemos D1 Mini | Phân loại thời tiết, đẩy lên Firebase |
+| Firebase `/current_weather` | Bản tin thời gian thực |
+| App Flutter | Hiện số đo, lời khuyên, biểu đồ áp suất, lịch sử cảnh báo, thông báo |
 
-Algorithm thresholds (Vietnamese notes): [`thuat-toan-du-bao.txt`](thuat-toan-du-bao.txt).
+**Trạng thái trạm:** nắng ráo, nhiều mây, sắp mưa, đang mưa, ngập, đang theo dõi.
 
----
+**Sắp mưa** ưu tiên theo ẩm cao + áp suất giảm (BMP280). Khi BMP lỗi mới dùng đường ẩm + trời tối.
 
-## Hardware
+Chi tiết ngưỡng: [`thuat-toan-du-bao.txt`](thuat-toan-du-bao.txt).
 
-### Bill of materials
+## Cách sử dụng
 
-| Part | Function |
-|------|----------|
-| Arduino Uno | Sensor hub, LCD, buzzer |
-| Wemos D1 Mini | WiFi, classification, Firebase |
-| DHT11 | Temperature (°C), humidity (%) |
-| LDR | Darkness 0–100 (UI shows brightness = 100 − value) |
-| Water level sensor | Accumulated water (mm) |
-| BMP280 | Barometric pressure (hPa) |
-| LCD 1602 I2C | Local display |
-| Passive buzzer | Local alarm |
+### 1. Phần cứng
 
-### BMP280 wiring (shared I2C bus with LCD)
+1. Nối cảm biến, LCD và BMP280 với Uno (BMP280 dùng chung bus I2C với LCD: SDA = A4, SCL = A5).
+2. Nối UART Uno ↔ Wemos: Uno D8 ← Wemos TX, Uno D9 → Wemos RX (có mức điện áp phù hợp), baud **9600**.
+3. Sao chép `firmware/wemos/secrets.h.example` thành `firmware/wemos/secrets.h`, điền WiFi và token Firebase. File `secrets.h` không lên git.
+4. Nạp [`firmware/uno/uno.ino`](firmware/uno/uno.ino) lên Uno.
+5. Nạp firmware Wemos lên D1 Mini.
+6. Cấp nguồn. LCD có số đo, Serial Uno 9600 thấy `BMP280: OK` là ổn.
 
-I2C is a shared bus. LCD and BMP280 both use **A4 (SDA)** and **A5 (SCL)** with different addresses (LCD typically `0x27`/`0x3F`, BMP280 `0x76`/`0x77`).
+### 2. App trên máy tính
 
-| BMP280 | Uno |
-|--------|-----|
-| VCC | 3.3 V (or 5 V if the module has a regulator) |
-| GND | GND |
-| SDA | A4 (same as LCD) |
-| SCL | A5 (same as LCD) |
+Cần [Flutter](https://docs.flutter.dev/get-started/install) và kết nối mạng (đọc Firebase).
 
-**Library (Arduino IDE):** [Adafruit BMP280](https://github.com/adafruit/Adafruit_BMP280_Library) (may pull in Adafruit Unified Sensor / BusIO).
-
-### UART Uno ↔ Wemos
-
-- Uno **D8 (RX)** ← Wemos TX  
-- Uno **D9 (TX)** → level shift → Wemos RX  
-- Baud: **9600**  
-- Uno keeps `SoftwareSerial` so USB Serial remains free for logging.
-
----
-
-## UART protocol (Uno → Wemos)
-
-Example frame:
-
-```text
-T:26.5|H:60|L:20|W:0|M:0.0|P:1010.25|F:0|N:42|X:A3
+```bash
+git clone https://github.com/hangvu010/iot-weather-station.git
+cd iot-weather-station
 ```
 
-| Field | Meaning |
-|-------|---------|
-| `T` | Temperature °C |
-| `H` | Humidity % |
-| `L` | Darkness 0–100 |
-| `W` | Water mm (int) |
-| `M` | Water mm (float) |
-| `P` | Pressure hPa |
-| `F` | Error bitfield (hex) |
-| `N` | Sequence |
-| `X` | XOR checksum of the body |
+Tạo file cấu hình Firebase Android (không nằm trong git):
 
-Error bits in `F`:
+```bash
+copy android\app\google-services.json.example android\app\google-services.json
+```
 
-| Bit | Sensor |
-|-----|--------|
-| `0x01` | Temperature |
-| `0x02` | Humidity |
-| `0x04` | Light |
-| `0x08` | Water |
-| `0x10` | Pressure |
-
-Wemos replies with status (and optional clock), e.g. `S:pre_rain|R:1|C:1430|X:..`.
-
----
-
-## Classification (Wemos)
-
-Evaluated top-down in `classify()`:
-
-1. Water ≥ 25 mm → **flood** (rank 3)
-2. 1 mm < water < 25 → **raining** (rank 2)
-3. Water ≤ 1 → **pre_rain** (rank 1) when:
-   - **BMP OK:** humidity ≥ 80 and `pressure_delta` ≤ −1.5 hPa  
-   - **BMP fault only:** humidity ≥ 85, darkness ≥ 75, and light getting darker (midterm fallback; avoids night/fog false alarms when pressure works)
-4. Water ≤ 1, darkness ≥ 60 → **overcast**
-5. Water ≤ 1, darkness < 60, humidity < 80 → **sunny**
-6. Else → **monitoring**
-
-**Harsh sun** (`sun_alert`): temperature ≥ 35 °C, darkness < 60, water ≤ 1.
-
-Pressure trend: Wemos stores pressure about every 30 s (~20 min buffer). `pressure_delta` is current hPa minus an older sample (prefer ~10+ minutes when available). Negative means falling pressure.
-
----
-
-## Firebase schema
-
-### `/current_weather`
-
-| Field | Description |
-|-------|-------------|
-| `temperature`, `humidity`, `light`, `water`, `water_mm` | Readings |
-| `pressure`, `pressure_delta`, `pressure_error` | BMP280 channel |
-| `*_error` | Per-sensor fault flags |
-| `status`, `title`, `message`, `alert_rank` | Classified state for the UI |
-| `sun_alert`, `sun_title`, `sun_message` | Harsh-sun latch |
-| `sampled_at`, `time_valid`, `seq` | Freshness / ordering |
-
-`status` values: `flood` | `raining` | `pre_rain` | `overcast` | `sunny` | `monitoring`.
-
-### Other paths
-
-- `/phone_clock` — `{ h, m, s }` written by the app for the LCD clock  
-- `/history` — offline-buffered samples only (not used by the current app UI). The pressure chart uses **on-device** samples while the app listens to Firebase.
-
-Configure WiFi SSID/password and Firebase legacy token in `firmware/wemos/wemos.ino` before flashing. **Do not commit real secrets** to a public repository.
-
----
-
-## Mobile app
-
-| Area | Behavior |
-|------|----------|
-| Status | Shows firmware `title` / `message` |
-| Metrics | Temp, humidity, brightness, water, pressure + short labels |
-| Tip card | Plain Vietnamese advice from pressure trend |
-| Chart | Pressure over ~2 hours (needs the app open for a few minutes to collect points) |
-| Alert log | Recent alerts; pre-rain / pressure-drop marked **Đúng** if rain follows |
-| Notifications | Local notifications + Android `StationWatchService` |
-
-Main Dart files: [`lib/main.dart`](lib/main.dart), [`lib/reading.dart`](lib/reading.dart), [`lib/alerts.dart`](lib/alerts.dart), [`lib/station_log.dart`](lib/station_log.dart).
-
----
-
-## Getting started
-
-### Prerequisites
-
-- Arduino IDE (or compatible) with board support for Uno / ESP8266  
-- Libraries: LiquidCrystal_I2C, DHT (`dht` / DHTlib as used by the sketch), **Adafruit BMP280**  
-- Flutter SDK (see `pubspec.yaml` for SDK constraint)  
-- Firebase Realtime Database project and opaque auth token for the ESP sketch  
-
-### Flash firmware
-
-1. Wire sensors and BMP280 as above.  
-2. Set WiFi + Firebase credentials in `firmware/wemos/wemos.ino`.  
-3. Upload `firmware/uno/uno.ino` to the Uno.  
-4. Upload `firmware/wemos/wemos.ino` to the D1 Mini (disconnect Uno UART if the upload port conflicts).  
-5. Uno Serial Monitor @ 9600 should show `BMP280: OK` and TX lines containing `P:....`.
-
-### Run the app
+Mở Firebase Console → Project settings → Your apps → tải `google-services.json` thật, thay file vừa copy. Package name phải là `com.example.weather_nowcasting`.
 
 ```bash
 flutter pub get
 flutter run
 ```
 
-### Release APK
+### 3. Cài APK điện thoại
 
 ```bash
 flutter build apk --release
 ```
 
-Output: `build/app/outputs/flutter-apk/app-release.apk`
+File cài: `build/app/outputs/flutter-apk/app-release.apk`
 
-### Tests
+Trên điện thoại:
+
+1. Cài APK, mở app, chờ chữ **Trực tuyến**.
+2. Bật **Thông báo** và cho phép quyền.
+3. Giữ app mở khi demo biểu đồ áp suất (mẫu ghi trên máy khi app đang lắng nghe Firebase).
+
+### 4. Kiểm tra nhanh
+
+| Việc | Kết quả mong đợi |
+|---|---|
+| Board có nguồn + WiFi | App hiện nhiệt độ, ẩm, ánh sáng, mưa, áp suất |
+| Tưới nước cảm biến | Trạng thái chuyển sang đang mưa / ngập theo mực nước |
+| Bật thông báo | Máy báo khi sắp mưa, mưa, ngập, nắng gắt hoặc áp suất giảm |
+
+Chạy test:
 
 ```bash
 flutter test
 ```
 
----
-
-## Repository layout
+## Cấu trúc thư mục
 
 ```text
-firmware/
-  uno/uno.ino          # Sensors + LCD + UART
-  wemos/wemos.ino      # Classify + Firebase
-lib/                   # Flutter application
-android/               # Android embedding + watch service
-test/                  # Unit / widget tests
-thuat-toan-du-bao.txt  # Threshold notes (VI)
-bao-cao-cuoi-ky.md     # Report draft (VI)
-huong-dan-demo-cuoi-ky.md
+firmware/uno/     Firmware Arduino Uno
+firmware/wemos/   Firmware Wemos (phân loại + Firebase)
+lib/              App Flutter
+android/          Dịch vụ nền Android
+test/             Unit test
+thuat-toan-du-bao.txt
 ```
 
----
+## Bảo mật
 
-## Limitations
+- `android/app/google-services.json` và mật khẩu WiFi / token Firebase **không** đưa lên git.
+- Dùng `google-services.json.example` và placeholder trong `firmware/wemos/wemos.ino`.
+- Nếu từng lộ key lên kho công khai: vào [Google Cloud Console](https://console.cloud.google.com/apis/credentials) hạn chế hoặc xoay API key; đổi mật khẩu WiFi nếu cần; tạo lại Firebase database secret / rules.
 
-- Local nowcasting only — not a multi-day regional forecast.  
-- Pressure logic uses **relative tendency**, not sea-level QNH correction.  
-- DHT11 is coarse; the water probe only sees water at the probe.  
-- Indoor / air-conditioned rooms often show slow `pressure_delta`; demos should show live hPa, the tip/chart/history UX, and rain via the water probe when a real pressure drop is hard to force.
+## Lưu ý
 
----
-
-## License
-
-Private / course project unless otherwise stated by the repository owner.
+- Trạm nowcast tại chỗ, không phải dự báo nhiều ngày cho cả thành phố.
+- Áp suất dùng xu hướng tương đối, không chỉnh về mực nước biển.
+- DHT11 thô; cảm biến nước chỉ biết nước chạm đầu đo.
+- Demo trong phòng máy lạnh đôi khi khó thấy áp suất tụt: nên show số hPa sống, biểu đồ, lịch sử cảnh báo, và mưa bằng cách cho nước vào cảm biến.

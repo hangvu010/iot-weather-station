@@ -44,5 +44,10 @@ app.*.map.json
 /android/app/profile
 /android/app/release
 
+# Firebase / secrets — copy from *.example, never commit real keys
+android/app/google-services.json
+**/google-services.json
+firmware/wemos/secrets.h
+
 # Widget Preview related
 .widget_preview/
